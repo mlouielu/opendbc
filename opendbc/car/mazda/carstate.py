@@ -56,6 +56,7 @@ class CarState(CarStateBase):
     ret.steeringRateDeg = cp.vl["STEER_RATE"]["STEER_ANGLE_RATE"]
 
     ret.brakePressed = cp.vl["PEDALS"]["BRAKE_ON"] == 1
+    ret.parkingBrake = cp.vl["EPB"]["EPB_ACTIVE"] == 1
 
     ret.seatbeltUnlatched = cp.vl["SEATBELT"]["DRIVER_SEATBELT"] == 0
     ret.doorOpen = any([cp.vl["DOORS"]["FL"], cp.vl["DOORS"]["FR"],

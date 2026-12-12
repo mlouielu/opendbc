@@ -128,6 +128,93 @@ def create_button_cmd(packer, CP, counter, button):
     return packer.make_can_msg("CRZ_BTNS", 0, values)
 
 
+CRZ_INFO_STANDBY_ACCEL = (8190 - 4096) / 1024  # ACCEL_CMD while cruise isn't engaged
+
+
+def crz_info_inverted_sum(dat: bytes | bytearray) -> int:
+  # inverted byte sum of bytes 0 to 6, with STOPPING (byte 5, 0x04) and RESUME_UNLATCHING (byte 6, 0x40) left
+  # out. STOPPING_2 is summed. A wrong sum on the stop and unlatch frames latches a camera fault
+  return 0xFF - ((sum(dat[:7]) - (dat[5] & 0x04) - (dat[6] & 0x40)) & 0xFF)
+
+
+def create_crz_info(packer, bus: int, counter: int, engaged: bool, armed: bool, brake_pressed: bool,
+                    accel: float, stopping: bool, resume_unlatching: bool):
+  """CRZ_INFO in place of the radar. Not engaged it's the radar's standby frame: ACCEL_CMD raw 8190, with
+  NEW_SIGNAL_7 and ACC_SET_ALLOWED (the brake is up) when main is on. The body only takes a SET press while
+  ACC_SET_ALLOWED is set"""
+  values = {
+    "ERROR_STATUS": 1,
+    "STATIC_1": 0x7FF,
+    "STATIC_2": 0,
+    "CTR": counter % 16,
+  }
+  if engaged:
+    values.update({
+      "ACCEL_CMD": accel,
+      "ACC_ACTIVE": 1,
+      "ACC_SET_ALLOWED": 1,
+      "NEW_SIGNAL_7": 1,
+      "STOPPING": stopping,
+      "STOPPING_2": stopping,
+      "RESUME_UNLATCHING": resume_unlatching,
+    })
+  else:
+    values.update({
+      "ACCEL_CMD": CRZ_INFO_STANDBY_ACCEL,
+      "ACC_SET_ALLOWED": armed and not brake_pressed,
+      "NEW_SIGNAL_7": armed,
+    })
+
+  addr, dat, bus = packer.make_can_msg("CRZ_INFO", bus, values)
+  dat = bytearray(dat)
+  dat[7] = crz_info_inverted_sum(dat)
+  return addr, bytes(dat), bus
+
+
+def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: bool, distance_bars: int,
+                    lead: bool, standstill: bool, high_beam: bool, hands_on_warning: bool):
+  """CRZ_CTRL in place of the radar"""
+  values = {
+    "MSG_1_INV": 1,
+    "MSG_1_INV_COPY": 1,
+    "NEW_SIGNAL_8": 1,
+    "CRZ_ACTIVE": engaged,
+    "CRZ_AVAILABLE": engaged or armed,
+    # 1 is four bars, 4 is one bar
+    "DISTANCE_SETTING": 5 - (distance_bars or 2) if (engaged or armed) else 0,
+    "ACC_ACTIVE_2": engaged and not body_holding,
+    "RADAR_HAS_LEAD": lead,
+    "RADAR_LEAD_RELATIVE_DISTANCE": (3 if standstill else 2) if lead else 0,
+    # the radar relays the camera's auto high beam request to the body
+    "NEW_SIGNAL_3": high_beam,
+    # and mirrors the hands on wheel warning for the cluster
+    "HANDS_OFF_STEERING": hands_on_warning,
+    "HANDS_ON_STEER_WARN": 9 if hands_on_warning else 0,
+  }
+  return packer.make_can_msg("CRZ_CTRL", bus, values)
+
+
+# the radar's static and track msgs with nothing in view. Tracks count in the low nibble of byte 7
+EMPTY_FIXED_FRAME = (0x499, bytes.fromhex("0008C00000000000"))
+EMPTY_TRACK_SLOTS = (
+  (0x361, bytes.fromhex("FFF7FEFE1FC00080")),
+  (0x362, bytes.fromhex("FFF7FEFE1FC78C80")),
+  (0x363, bytes.fromhex("FFF7FEFE1FC00000")),
+  (0x364, bytes.fromhex("FFF7FEFE1FC00000")),
+  (0x365, bytes.fromhex("FFF7FE7FFBFF3FC0")),
+  (0x366, bytes.fromhex("FFF7FE7FFBFF3FC0")),
+)
+
+
+def create_radar_msgs(bus: int, counter: int):
+  # never an object in a track, not even the vision lead: the camera only needs the msgs to be there
+  # each slot's captured counter nibble is zero, so the counter is simply added to the frame read as an integer
+  msgs = [(*EMPTY_FIXED_FRAME, bus)]
+  for addr, dat in EMPTY_TRACK_SLOTS:
+    msgs.append((addr, (int.from_bytes(dat, "big") + counter % 16).to_bytes(8, "big"), bus))
+  return msgs
+
+
 def mazda_checksum(address: int, sig, d: bytearray) -> int:
   # ENGINE_DATA: 0x93 minus the bytes of RPM (13 bits), SPEED and PEDAL_GAS (10 bits)
   rpm = ((d[0] << 8) | d[1]) >> 3

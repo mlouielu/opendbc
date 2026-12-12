@@ -125,7 +125,7 @@ class TestMazdaLongitudinal(unittest.TestCase):
     self.assertTrue(CP.pcmCruise)
     self.assertTrue(CP.radarUnavailable)
     self.assertEqual(-1.0, CP.stopAccel)
-    self.assertEqual(1.0, CP.longitudinalActuatorDelay)
+    self.assertEqual(0.7, CP.longitudinalActuatorDelay)
     self.assertEqual(MazdaSafetyFlags.LONG, CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.LONG)
 
     for candidate in CAR:

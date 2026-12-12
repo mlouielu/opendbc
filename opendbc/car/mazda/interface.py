@@ -38,6 +38,6 @@ class CarInterface(CarInterfaceBase):
       ret.stopAccel = -1.0
       # braking reaches -0.5 m/s^2 0.75-0.85 s after a step, engine braking comes at ~0.37 s and gas within 0.2 s.
       # Set past that, so the model starts braking for lights earlier: on a test drive it ramped up late
-      ret.longitudinalActuatorDelay = 1.0
+      ret.longitudinalActuatorDelay = 0.7
 
     return ret

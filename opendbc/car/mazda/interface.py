@@ -36,7 +36,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.LONG.value
       # the stock standstill hold is -1.0 m/s^2
       ret.stopAccel = -1.0
-      # braking reaches -0.5 m/s^2 0.75-0.85 s after a step, engine braking comes at ~0.37 s and gas within 0.2 s
-      ret.longitudinalActuatorDelay = 0.5
+      # braking reaches -0.5 m/s^2 0.75-0.85 s after a step, engine braking comes at ~0.37 s and gas within 0.2 s.
+      # Set past that, so the model starts braking for lights earlier: on a test drive it ramped up late
+      ret.longitudinalActuatorDelay = 1.0
 
     return ret

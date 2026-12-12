@@ -100,6 +100,9 @@ class CarController(CarControllerBase):
         # a takeover asked for while moving: end the radar's own MRCC, so the driver needn't cancel it first
         if self.radar.stock_cruise_in_the_way(self.radar_release_requested, self.moving_takeover_max_kph) and self.frame % 10 == 0:
           can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
+        # and a hand-back asked for while openpilot is engaged: end openpilot's cruise before the radar is released
+        elif self.handback_waits_on_cruise(CS) and self.frame % 10 == 0:
+          can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
     elif CC.cruiseControl.cancel:
       # If brake is pressed, let us wait >70ms before trying to disable crz to avoid
       # a race condition with the stock system, where the second cancel from openpilot
@@ -144,9 +147,14 @@ class CarController(CarControllerBase):
     self.frame += 1
     return new_actuators, can_sends
 
+  def handback_waits_on_cruise(self, CS) -> bool:
+    # the radar returns only once the cruise openpilot drives on it has ended: released under it, the body would see
+    # the radar's standby frames while ACC_ACTIVE is still set
+    return self.radar_release_requested and self.radar.owned and CS.out.cruiseState.enabled
+
   def update_longitudinal(self, CC, CS, steer_required: bool):
     can_sends = []
-    actions = self.radar.step(self.radar_release_requested, self.moving_takeover_max_kph)
+    actions = self.radar.step(self.radar_release_requested and not self.handback_waits_on_cruise(CS), self.moving_takeover_max_kph)
     if actions.uds is not None:
       can_sends.append((RADAR_UDS_ADDR, actions.uds, 0))
 

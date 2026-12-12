@@ -417,6 +417,31 @@ class TestMazdaLongitudinal(unittest.TestCase):
     self.assertEqual([], car.sent(0x09d, since=start))
     self.assertEqual(1, len(car.sent(0x764, dat=UDS_PROGRAMMING_SESSION)))
 
+  def test_handback_while_engaged_cancels_first(self):
+    car = MazdaCar()
+    self.own(car)
+    car.speed_kph = 50.
+    car.acc_active = True  # openpilot drives on the silenced radar
+    car.step(10)
+    self.assertTrue(car.CS.cruiseState.enabled)
+
+    car.CI.CC.radar_release_requested = True
+    start = car.frame
+    car.step(30)
+    cancels = car.sent(0x09d, since=start)
+    self.assertEqual(3, len(cancels))  # 10 Hz
+    self.assertTrue(all(dat[0] == 0x01 for _, _, dat, _ in cancels))
+    self.assertEqual([], car.sent(0x764, since=start, dat=UDS_DEFAULT_SESSION))  # not under the engaged cruise
+    self.assertTrue(car.radar.owned)
+
+    # cruise ends: the cancels stop and the radar is released
+    car.acc_active = False
+    car.step(5)
+    start = car.frame
+    car.step(30)
+    self.assertEqual([], car.sent(0x09d, since=start))
+    self.assertEqual(1, len(car.sent(0x764, dat=UDS_DEFAULT_SESSION)))
+
   def test_no_cancel_at_standstill(self):
     car = MazdaCar()
     car.acc_active = True  # the radar's MRCC holds the car at a stop

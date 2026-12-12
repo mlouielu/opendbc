@@ -180,7 +180,12 @@ class CarState(CarStateBase):
       self.engagement_blocked = False
 
     ret.cruiseState.available = self.main_on
-    ret.cruiseState.enabled = owned and stock_cruise_engaged and not self.engagement_blocked
+    if owned:
+      ret.cruiseState.enabled = stock_cruise_engaged and not self.engagement_blocked
+    else:
+      # the radar's own MRCC controls speed and openpilot only steers, as without openpilot longitudinal. Not while
+      # the radar is quiet on its way to being owned, nor after it came back unasked
+      ret.cruiseState.enabled = self.radar.stock_cruise_engaged and not self.radar.acc_faulted
     # PEDALS.STANDSTILL only means the wheels stopped. Reporting it deadlocks every stop
     ret.cruiseState.standstill = False
     ret.accFaulted = self.radar.acc_faulted

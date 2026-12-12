@@ -196,6 +196,28 @@ class TestMazdaLongitudinal(unittest.TestCase):
     cs = car.step(2)
     self.assertTrue(cs.cruiseState.enabled)
 
+  def test_stock_mrcc_engages_openpilot_after_release(self):
+    car = MazdaCar()
+    car.acc_active = True
+    self.assertTrue(car.step(4).cruiseState.enabled)  # never taken over
+
+    car.acc_active = False
+    self.own(car)
+    car.step(100)
+    car.CI.CC.radar_release_requested = True
+    for _ in range(1500):
+      car.step()
+      if car.CI.CC.radar_released:
+        break
+    self.assertTrue(car.CI.CC.radar_released)
+    self.assertFalse(car.CS.cruiseState.enabled)
+    # the driver engages the radar's own MRCC: openpilot steers with it
+    car.acc_active = True
+    cs = car.step(4)
+    self.assertTrue(cs.cruiseState.enabled)
+    self.assertFalse(cs.accFaulted)
+    self.assertEqual([], [s for s in car.sends if s[0] >= car.frame - 4 and s[1] in RADAR_MSGS])
+
   def test_engagement_before_ownership_blocked(self):
     car = MazdaCar()
     car.step(101)

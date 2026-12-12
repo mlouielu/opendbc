@@ -392,6 +392,38 @@ class TestMazdaLongitudinal(unittest.TestCase):
     car.step(110, lead=False)
     self.assertEqual(0, distance())
 
+  def test_moving_takeover_cancels_stock_cruise(self):
+    car = MazdaCar()
+    car.speed_kph = 40.
+    car.acc_active = True
+    car.CI.CC.radar_release_requested = True
+    car.CI.CC.moving_takeover_max_kph = 60.
+    car.step(300)
+    self.assertEqual([], car.sent(0x09d))  # the radar stays stock: its MRCC is left alone
+
+    car.CI.CC.radar_release_requested = False
+    start = car.frame
+    car.step(30)
+    cancels = car.sent(0x09d, since=start)
+    self.assertEqual(3, len(cancels))  # 10 Hz
+    self.assertTrue(all(dat[0] == 0x01 for _, _, dat, _ in cancels))
+    self.assertEqual([], car.sent(0x764))  # not while it is engaged
+
+    # the MRCC ends: the takeover goes ahead and the cancels stop
+    car.acc_active = False
+    car.step(5)
+    start = car.frame
+    car.step(30)
+    self.assertEqual([], car.sent(0x09d, since=start))
+    self.assertEqual(1, len(car.sent(0x764, dat=UDS_PROGRAMMING_SESSION)))
+
+  def test_no_cancel_at_standstill(self):
+    car = MazdaCar()
+    car.acc_active = True  # the radar's MRCC holds the car at a stop
+    car.CI.CC.moving_takeover_max_kph = 60.
+    car.step(300)
+    self.assertEqual([], car.sent(0x09d))
+
   def test_moving_takeover_attribute(self):
     car = MazdaCar()
     car.speed_kph = 40.

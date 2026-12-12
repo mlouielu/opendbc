@@ -97,6 +97,9 @@ class CarController(CarControllerBase):
       else:
         # never RES: the radar's own resume is in CRZ_INFO
         self.cancel_frames = 0
+        # a takeover asked for while moving: end the radar's own MRCC, so the driver needn't cancel it first
+        if self.radar.stock_cruise_in_the_way(self.radar_release_requested, self.moving_takeover_max_kph) and self.frame % 10 == 0:
+          can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
     elif CC.cruiseControl.cancel:
       # If brake is pressed, let us wait >70ms before trying to disable crz to avoid
       # a race condition with the stock system, where the second cancel from openpilot

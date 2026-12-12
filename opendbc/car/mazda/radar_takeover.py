@@ -235,6 +235,11 @@ class RadarTakeover:
   def _moving_allowed(self, max_speed_kph: float) -> bool:
     return max_speed_kph > 0 and 0 < self.obs.v_ego * 3.6 < max_speed_kph and self.obs.drive_gear and not self.moving_closed
 
+  def stock_cruise_in_the_way(self, release_requested: bool, max_speed_kph: float) -> bool:
+    """A takeover is asked for while moving, and only the radar's own engaged MRCC keeps it from starting"""
+    return (self.state == RadarState.STOCK and not release_requested and not self.given_up and self.stock_cruise_engaged and
+            self.camera.settled and self.bus_healthy and self._moving_allowed(max_speed_kph))
+
   def _attempt_conditions(self, max_speed_kph: float) -> bool:
     # what must keep holding while a request is in flight
     parked = self.obs.standstill

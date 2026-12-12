@@ -493,6 +493,7 @@ BO_ 552 GEAR: 8 XXX
  SG_ MORE_GEAR : 7|4@0+ (1,0) [0|15] "" XXX
  SG_ GEAR : 2|3@0+ (1,0) [0|7] "" XXX
  SG_ GEAR_BOX : 36|4@0+ (1,0) [0|15] "" XXX
+ SG_ BRAKE_HOLD : 20|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 543 CRZ_EVENTS: 8 XXX
  SG_ CTR : 51|4@0+ (1,0) [0|15] "" XXX
@@ -506,10 +507,13 @@ BO_ 543 CRZ_EVENTS: 8 XXX
  SG_ PLUS_ONE_CRZ_2 : 19|1@0+ (1,0) [0|1] "" XXX
  SG_ ACCEL_CMD_LOW_RES : 29|8@0- (1,0) [0|255] "" XXX
  SG_ CRZ_SPEED : 7|16@0+ (0.005,-0.5) [0|328] "kph" XXX
+ SG_ BRAKE_REQUEST : 37|1@0+ (1,0) [0|1] "" XXX
+ SG_ ACCEL_REQUEST : 32|13@0+ (0.0009768009768,-4) [-4|4] "m/s^2" XXX
 
 BO_ 542 NEW_MSG_33: 8 XXX
  SG_ CTR : 48|4@1+ (1,0) [0|15] "" XXX
  SG_ CTR2 : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ BRAKE_ACTIVE : 35|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 868 RADAR_364: 8 XXX
  SG_ CTR : 59|4@0+ (1,0) [0|255] "" XXX
@@ -574,6 +578,7 @@ BO_ 540 CRZ_CTRL: 8 XXX
  SG_ MSG_1_INV_COPY : 8|1@0+ (1,0) [0|7] "" XXX
  SG_ RADAR_HAS_LEAD : 23|1@0+ (1,0) [0|1] "" XXX
  SG_ RADAR_LEAD_RELATIVE_DISTANCE : 31|3@0+ (1,0) [0|5] "" XXX
+ SG_ NEW_SIGNAL_8 : 16|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 539 CRZ_INFO: 8 XXX
  SG_ CTR1 : 55|8@0+ (1,0) [0|255] "" XXX
@@ -582,7 +587,11 @@ BO_ 539 CRZ_INFO: 8 XXX
  SG_ NEW_SIGNAL_7 : 47|1@0+ (1,0) [0|255] "" XXX
  SG_ ACC_SET_ALLOWED : 34|1@0+ (1,0) [0|1] "" XXX
  SG_ CRZ_ENDED : 36|1@0+ (1,0) [0|255] "" XXX
- SG_ ACCEL_CMD : 17|13@0+ (1,-4096) [0|1] "" XXX
+ SG_ ACCEL_CMD : 17|13@0+ (0.0009765625,-4) [-4|3.9990234375] "m/s^2" XXX
+ SG_ CTR : 51|4@0+ (1,0) [0|15] "" XXX
+ SG_ STOPPING : 42|1@0+ (1,0) [0|1] "" XXX
+ SG_ STOPPING_2 : 52|1@0+ (1,0) [0|1] "" XXX
+ SG_ RESUME_UNLATCHING : 54|1@0+ (1,0) [0|1] "" XXX
  SG_ STATIC_1 : 15|11@0+ (1,0) [0|16383] "" XXX
  SG_ STATIC_2 : 18|3@1+ (1,0) [0|3] "" XXX
  SG_ ERROR_STATUS : 7|8@0+ (1,0) [0|255] "" XXX
@@ -600,6 +609,7 @@ BO_ 121 EPB: 8 XXX
  SG_ NEW_SIGNAL_10 : 46|1@0+ (1,0) [0|1] "" XXX
  SG_ NEW_SIGNAL_11 : 45|1@0+ (1,0) [0|1] "" XXX
  SG_ EPB_ACTIVE : 29|1@0+ (1,0) [0|15] "" XXX
+ SG_ HOLD_STATE : 19|4@0+ (1,0) [0|15] "" XXX
 
 BO_ 1070 2017_1: 8 XXX
 
@@ -749,6 +759,12 @@ BO_ 64 MOB2: 8 XXX
  SG_ NEW_SIGNAL_10 : 31|6@0+ (1,0) [0|3] "" XXX
  SG_ NEW_SIGNAL_11 : 37|1@0+ (1,0) [0|1] "" XXX
 
+BO_ 1900 RADAR_UDS_RESPONSE: 8 XXX
+ SG_ PCI : 7|8@0+ (1,0) [0|255] "" XXX
+ SG_ SID : 15|8@0+ (1,0) [0|255] "" XXX
+ SG_ SUB : 23|8@0+ (1,0) [0|255] "" XXX
+ SG_ NRC : 31|8@0+ (1,0) [0|255] "" XXX
+
 BO_ 1171 MOB3: 8 XXX
 
 BO_ 1248 MOB4: 8 XXX
@@ -794,7 +810,22 @@ CM_ SG_ 1056 FUEL_USED_COUNTER "Fuel injected, ~0.199 mL per count (with DISTANC
 CM_ SG_ 1270 FUEL_LEVEL "Fuel left in the tank, matches the fuel gauge. Moves in 0.25 L steps and tops out at 50 L (raw 200): a fuller tank still reads 50";
 CM_ SG_ 1267 TRIP_A_FUEL_ECONOMY "Trip A average fuel economy as the cluster shows it, recomputed once a minute. 655.34 (0xFFFE) after trip A is reset, until its first update";
 CM_ SG_ 1056 OUTDOOR_TEMP "Outside temperature as the cluster shows it. Checked from 9 to 14 C (48-57 F); below 0 C not yet seen";
+CM_ SG_ 539 ACCEL_CMD "Acceleration request, 1/1024 m/s^2 per bit, raw 4096 is zero. Raw 8190 while not engaged";
+CM_ SG_ 539 CTR "Counts up once per frame, overlaps the low nibble of CTR1";
+CM_ SG_ 539 STOPPING "Set while stopping into and holding a standstill. Not part of the checksum";
+CM_ SG_ 539 STOPPING_2 "Copy of STOPPING. Part of the checksum";
+CM_ SG_ 539 RESUME_UNLATCHING "Short pulse that releases a standstill held by the body. Not part of the checksum";
+CM_ SG_ 539 CHKSUM "0xFF minus the sum of bytes 0 to 6, leaving out the STOPPING and RESUME_UNLATCHING bits";
+CM_ SG_ 540 NEW_SIGNAL_8 "Always 1";
+CM_ SG_ 540 NEW_SIGNAL_3 "High beam request, copied from CAM_LANEINFO BIT2";
+CM_ SG_ 121 HOLD_STATE "Standstill hold: 1 init, 2 idle, 3 holding, 5 releasing. 0 on bodies without the hold";
+CM_ SG_ 552 BRAKE_HOLD "Auto Hold is holding the car";
+CM_ SG_ 543 BRAKE_REQUEST "The PCM asks the DSC to brake for cruise";
+CM_ SG_ 543 ACCEL_REQUEST "The acceleration request the PCM forwards to the DSC";
+CM_ SG_ 542 BRAKE_ACTIVE "The DSC is braking for the cruise request";
+CM_ BO_ 1900 "Radar diagnostic responses (requests go to 0x764). Single frame replies only";
 VAL_ 552 GEAR 1 "P" 2 "R" 3 "N" 4 "D" ;
+VAL_ 121 HOLD_STATE 1 "INIT" 2 "IDLE" 3 "HOLDING" 5 "RELEASING" ;
 VAL_ 540 RADAR_HAS_LEAD 0 "NO LEAD" 1 "HAS LEAD" ;
 VAL_ 540 RADAR_LEAD_RELATIVE_DISTANCE 0 "NO LEAD" 1 "FARTHEST" 2 "4" 3 "3" 4 "2" 5 "NEAREST" ;
 VAL_ 1143 LEFT_BS_STATUS 0 "No object detected" 1 "Object detected in left blindspot" 2 "Object detected in left blindspot with blinker - warning"

@@ -4,7 +4,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.mazda.carcontroller import CarController
 from opendbc.car.mazda.carstate import CarState
-from opendbc.car.mazda.values import CAR, LKAS_LIMITS
+from opendbc.car.mazda.values import CAR, LKAS_LIMITS, MazdaSafetyFlags
 
 
 class CarInterface(CarInterfaceBase):
@@ -28,5 +28,15 @@ class CarInterface(CarInterfaceBase):
       ret.minSteerSpeed = LKAS_LIMITS.DISABLE_SPEED * CV.KPH_TO_MS
 
     ret.centerToFront = ret.wheelbase * 0.41
+
+    # openpilot silences the radar through UDS and sends its cruise msgs in its place, see radar_takeover.py
+    ret.alphaLongitudinalAvailable = candidate == CAR.MAZDA_CX5_2022
+    ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
+    if ret.openpilotLongitudinalControl:
+      ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.LONG.value
+      # the stock standstill hold is -1.0 m/s^2
+      ret.stopAccel = -1.0
+      # braking reaches -0.5 m/s^2 0.75-0.85 s after a step, engine braking comes at ~0.37 s and gas within 0.2 s
+      ret.longitudinalActuatorDelay = 0.5
 
     return ret

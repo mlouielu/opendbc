@@ -2,6 +2,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
+from opendbc.car.mazda.radar_takeover import MainSwitch, RadarObservation, RadarTakeover, UdsReply
 from opendbc.car.mazda.values import CAR, DBC, LKAS_LIMITS
 
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -21,6 +22,15 @@ class CarState(CarStateBase):
     self.distance_button = 0
     self.accel_button = 0
     self.decel_button = 0
+
+    # openpilot longitudinal: who owns the radar's msgs, observed here and stepped by the car controller
+    self.radar: RadarTakeover | None = RadarTakeover() if CP.openpilotLongitudinalControl else None
+    self.main_switch = MainSwitch()
+    self.main_on = False
+    self.engagement_blocked = True
+    self.body_hold = False
+    self.dsc_braking = False
+    self.cam_high_beam = False
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -78,11 +88,14 @@ class CarState(CarStateBase):
     else:
       self.lkas_allowed_speed = True
 
-    # TODO: the signal used for available seems to be the adaptive cruise signal, instead of the main on
-    #       it should be used for carState.cruiseState.nonAdaptive instead
-    ret.cruiseState.available = cp.vl["CRZ_CTRL"]["CRZ_AVAILABLE"] == 1
-    ret.cruiseState.enabled = cp.vl["CRZ_CTRL"]["CRZ_ACTIVE"] == 1
-    ret.cruiseState.standstill = cp.vl["PEDALS"]["STANDSTILL"] == 1
+    if self.radar is not None:
+      self.update_radar_takeover(ret, cp, cp_cam, can_gear)
+    else:
+      # TODO: the signal used for available seems to be the adaptive cruise signal, instead of the main on
+      #       it should be used for carState.cruiseState.nonAdaptive instead
+      ret.cruiseState.available = cp.vl["CRZ_CTRL"]["CRZ_AVAILABLE"] == 1
+      ret.cruiseState.enabled = cp.vl["CRZ_CTRL"]["CRZ_ACTIVE"] == 1
+      ret.cruiseState.standstill = cp.vl["PEDALS"]["STANDSTILL"] == 1
     ret.cruiseState.speed = cp.vl["CRZ_EVENTS"]["CRZ_SPEED"] * CV.KPH_TO_MS
 
     # stock lkas should be on
@@ -129,9 +142,66 @@ class CarState(CarStateBase):
 
     return ret
 
+  def update_radar_takeover(self, ret: structs.CarState, cp, cp_cam, can_gear: int) -> None:
+    # the radar's CRZ_CTRL goes quiet once openpilot owns it: cruise state comes from the body's PEDALS
+    pedals = cp.vl_all["PEDALS"]
+    self.main_on = self.main_switch.update(list(zip(pedals["ACC_OFF"], pedals["ACC_ACTIVE"], strict=True)))
+    stock_cruise_engaged = cp.vl["PEDALS"]["ACC_ACTIVE"] == 1
+
+    # the body holds a standstill itself (EPB, or Auto Hold); EPB's HOLD_STATE reads 0 on bodies without it
+    self.body_hold = cp.vl["EPB"]["HOLD_STATE"] == 3 or cp.vl["GEAR"]["BRAKE_HOLD"] == 1
+    self.dsc_braking = cp.vl["CRZ_EVENTS"]["BRAKE_REQUEST"] == 1 and cp.vl["NEW_MSG_33"]["BRAKE_ACTIVE"] == 1
+
+    uds = cp.vl_all["RADAR_UDS_RESPONSE"]
+    replies = [UdsReply(*map(int, r)) for r in zip(uds["PCI"], uds["SID"], uds["SUB"], uds["NRC"], strict=True)]
+    laneinfo = cp_cam.vl_all["CAM_LANEINFO"]
+    camera = [tuple(map(bool, s)) for s in zip(laneinfo["NO_ERR_BIT"], laneinfo["ERR_BIT"], laneinfo["BIT2"], strict=True)]
+
+    self.radar.observe(RadarObservation(
+      # only the radar's own, not openpilot's echoes
+      stock_frames=len(cp.vl_all["CRZ_INFO"]["CHKSUM"]),
+      pedals_received=len(pedals["ACC_ACTIVE"]) > 0,
+      engine_data_received=len(cp.vl_all["ENGINE_DATA"]["SPEED"]) > 0,
+      can_valid=self.out.canValid,  # the previous frame's
+      replies=replies,
+      standstill=ret.standstill,
+      v_ego=ret.vEgo,
+      drive_gear=can_gear == 4,
+      stock_cruise_engaged=stock_cruise_engaged,
+    ), camera)
+    self.cam_high_beam = self.radar.camera.high_beam
+
+    # an engagement that started before ownership, the driver's own MRCC, is never adopted: the body's ACC_ACTIVE
+    # must have been seen low since ownership began
+    owned = self.radar.owned
+    if not owned:
+      self.engagement_blocked = True
+    elif not stock_cruise_engaged:
+      self.engagement_blocked = False
+
+    ret.cruiseState.available = self.main_on
+    ret.cruiseState.enabled = owned and stock_cruise_engaged and not self.engagement_blocked
+    # PEDALS.STANDSTILL only means the wheels stopped. Reporting it deadlocks every stop
+    ret.cruiseState.standstill = False
+    ret.accFaulted = self.radar.acc_faulted
+
   @staticmethod
   def get_can_parsers(CP):
+    pt_messages = []
+    cam_messages = []
+    if CP.openpilotLongitudinalControl:
+      pt_messages = [
+        ("PEDALS", 50),
+        ("ENGINE_DATA", 100),
+        # gone once the radar is silenced, or not on every body
+        ("CRZ_INFO", float('nan')),
+        ("RADAR_UDS_RESPONSE", float('nan')),
+        ("EPB", float('nan')),
+        ("NEW_MSG_33", float('nan')),
+      ]
+      cam_messages = [("CAM_LANEINFO", 2)]
+
     return {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 2),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),
+      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, 2),
     }

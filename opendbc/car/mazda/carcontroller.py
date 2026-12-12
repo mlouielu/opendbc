@@ -1,11 +1,38 @@
 from opendbc.can import CANPacker
-from opendbc.car import Bus, structs
+from opendbc.car import DT_CTRL, Bus, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
+from opendbc.car.mazda.longcontrol import LongControl
+from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarTakeover
 from opendbc.car.mazda.values import CarControllerParams, Buttons
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
+LongCtrlState = structs.CarControl.Actuators.LongControlState
+
+# openpilot longitudinal
+# when a cancel makes openpilot disengage, the car's own response to that cancel is still 60 to 90 ms away
+CANCEL_DELAY_FRAMES = 20
+LEAD_SEEN_BEFORE_SHOW = 0.5   # s
+LEAD_LOST_BEFORE_CLEAR = 1.0  # s
+RADAR_BUSES = (0, 2)      # the panda doesn't forward what it sends: the body reads bus 0, the camera bus 2
+
+HasLead = tuple[bool, int | None]  # (RADAR_HAS_LEAD as sent, frame since which leadVisible has said otherwise)
+
+
+def trail_lead(has_lead: HasLead, lead_visible: bool, frame: int) -> HasLead:
+  """RADAR_HAS_LEAD for the frame given. The model's lead comes and goes from one frame to the next, so a
+  change is only passed on to the cluster after leadVisible has disagreed with what is sent, without a break,
+  for LEAD_SEEN_BEFORE_SHOW (a new lead) or LEAD_LOST_BEFORE_CLEAR (a lost one)"""
+  sent, disagree_from = has_lead
+  if lead_visible == sent:
+    return sent, None
+  if disagree_from is None:
+    disagree_from = frame
+  wait = round((LEAD_LOST_BEFORE_CLEAR if sent else LEAD_SEEN_BEFORE_SHOW) / DT_CTRL)
+  if frame - disagree_from + 1 >= wait:  # this frame included
+    return lead_visible, None
+  return sent, disagree_from
 
 
 class CarController(CarControllerBase):
@@ -14,6 +41,30 @@ class CarController(CarControllerBase):
     self.apply_torque_last = 0
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.brake_counter = 0
+
+    # openpilot longitudinal. Set from outside opendbc, read every frame:
+    # moving_takeover_max_kph: developer only, also silence the radar while driving in D below this speed (km/h). 0 is off
+    # radar_release_requested: give the radar back to stock and keep it there while set, e.g. before shutdown
+    self.moving_takeover_max_kph = 0.
+    self.radar_release_requested = False
+
+    self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
+    self.long_control = LongControl()
+    self.accel = 0.
+    self.cancel_frames = 0
+    self.has_lead: HasLead = (False, None)
+    self.radar_msg_frames = 0
+    self.crz_info_counter = 0
+    self.radar_counter = 0
+
+  @property
+  def radar_released(self) -> bool:
+    # nothing to release without openpilot longitudinal
+    return self.radar is None or self.radar.release_confirmed
+
+  @property
+  def radar_release_timed_out(self) -> bool:
+    return self.radar is not None and self.radar.release_timed_out
 
   def update(self, CC, CS, now_nanos):
     can_sends = []
@@ -26,7 +77,20 @@ class CarController(CarControllerBase):
       apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
                                                       CS.out.steeringTorque, CarControllerParams)
 
-    if CC.cruiseControl.cancel:
+    if self.CP.openpilotLongitudinalControl:
+      self.radar = CS.radar
+      if CC.cruiseControl.cancel:
+        # until the radar is first silenced, any engagement is the driver's own MRCC: leave it alone.
+        # Then wait out the car's own answer to what made openpilot cancel, a CANCEL landing after cruise
+        # already ended turns main off
+        self.cancel_frames += 1
+        delay_done = self.cancel_frames >= CANCEL_DELAY_FRAMES and (self.cancel_frames - CANCEL_DELAY_FRAMES) % 10 == 0
+        if self.radar.silenced_once and delay_done:
+          can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
+      else:
+        # never RES: the radar's own resume is in CRZ_INFO
+        self.cancel_frames = 0
+    elif CC.cruiseControl.cancel:
       # If brake is pressed, let us wait >70ms before trying to disable crz to avoid
       # a race condition with the stock system, where the second cancel from openpilot
       # will disable the crz 'main on'. crz ctrl msg runs at 50hz. 70ms allows us to
@@ -45,21 +109,62 @@ class CarController(CarControllerBase):
 
     self.apply_torque_last = apply_torque
 
+    steer_required = CC.hudControl.visualAlert == VisualAlert.steerRequired
+    # TODO: find a way to silence audible warnings so we can add more hud alerts
+    steer_required = steer_required and CS.lkas_allowed_speed
+
     # send HUD alerts
     if self.frame % 50 == 0:
       ldw = CC.hudControl.visualAlert == VisualAlert.ldw
-      steer_required = CC.hudControl.visualAlert == VisualAlert.steerRequired
-      # TODO: find a way to silence audible warnings so we can add more hud alerts
-      steer_required = steer_required and CS.lkas_allowed_speed
       can_sends.append(mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required))
 
     # send steering command
     can_sends.append(mazdacan.create_steering_control(self.packer, self.CP,
                                                       self.frame, apply_torque, CS.cam_lkas))
 
+    if self.CP.openpilotLongitudinalControl:
+      can_sends.extend(self.update_longitudinal(CC, CS, steer_required))
+
     new_actuators = CC.actuators.as_builder()
     new_actuators.torque = apply_torque / CarControllerParams.STEER_MAX
     new_actuators.torqueOutputCan = apply_torque
+    if self.CP.openpilotLongitudinalControl:
+      new_actuators.accel = self.accel
 
     self.frame += 1
     return new_actuators, can_sends
+
+  def update_longitudinal(self, CC, CS, steer_required: bool):
+    can_sends = []
+    actions = self.radar.step(self.radar_release_requested, self.moving_takeover_max_kph)
+    if actions.uds is not None:
+      can_sends.append((RADAR_UDS_ADDR, actions.uds, 0))
+
+    engaged = CC.enabled and self.radar.owned
+    stopping = CC.actuators.longControlState == LongCtrlState.stopping
+    cmd = self.long_control.update(engaged, CC.longActive, CC.actuators.accel, stopping, CS.out.standstill,
+                                   CS.out.gasPressed, CS.body_hold, CS.out.vEgo)
+    self.accel = cmd.accel
+
+    # whether openpilot is engaged or not, the lead icon on the cluster comes from the CRZ_CTRL sent below
+    self.has_lead = trail_lead(self.has_lead, CC.hudControl.leadVisible, self.frame)
+
+    if not actions.frames_on:
+      self.radar_msg_frames = 0
+      return can_sends
+
+    # in the radar's place, from the frame openpilot takes over: CRZ_INFO and CRZ_CTRL at 50 Hz, the rest at 10 Hz
+    if self.radar_msg_frames % 2 == 0:
+      for bus in RADAR_BUSES:
+        can_sends.append(mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
+                                                  CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching))
+        can_sends.append(mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
+                                                  CC.hudControl.leadDistanceBars, self.has_lead[0], CS.out.standstill,
+                                                  CS.cam_high_beam, steer_required))
+      self.crz_info_counter = (self.crz_info_counter + 1) % 16
+    if self.radar_msg_frames % 10 == 0:
+      for bus in RADAR_BUSES:
+        can_sends.extend(mazdacan.create_radar_msgs(bus, self.radar_counter))
+      self.radar_counter = (self.radar_counter + 1) % 16
+    self.radar_msg_frames += 1
+    return can_sends

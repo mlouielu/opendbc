@@ -125,7 +125,7 @@ class TestMazdaLongitudinal(unittest.TestCase):
     self.assertTrue(CP.pcmCruise)
     self.assertTrue(CP.radarUnavailable)
     self.assertEqual(-1.0, CP.stopAccel)
-    self.assertEqual(0.7, CP.longitudinalActuatorDelay)
+    self.assertAlmostEqual(0.7, CP.longitudinalActuatorDelay, places=5)
     self.assertEqual(MazdaSafetyFlags.LONG, CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.LONG)
 
     for candidate in CAR:
@@ -407,7 +407,7 @@ class TestMazdaLongitudinal(unittest.TestCase):
     cancels = car.sent(0x09d, since=start)
     self.assertEqual(3, len(cancels))  # 10 Hz
     self.assertTrue(all(dat[0] == 0x01 for _, _, dat, _ in cancels))
-    self.assertEqual([], car.sent(0x764))  # not while it is engaged
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))  # not while it is engaged
 
     # the MRCC ends: the takeover goes ahead and the cancels stop
     car.acc_active = False

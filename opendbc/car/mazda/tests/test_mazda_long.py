@@ -2,6 +2,7 @@ import unittest
 
 from opendbc.can import CANPacker
 from opendbc.car import DT_CTRL, gen_empty_fingerprint, structs
+from opendbc.car.mazda.carcontroller import LEAD_NO_LEVEL, LEAD_STANDSTILL_LEVEL
 from opendbc.car.mazda.interface import CarInterface
 from opendbc.car.mazda.radar_takeover import RadarState, UDS_DEFAULT_SESSION, UDS_PROGRAMMING_SESSION, UDS_TESTER_PRESENT
 from opendbc.car.mazda.values import CAR, MazdaSafetyFlags
@@ -370,6 +371,26 @@ class TestMazdaLongitudinal(unittest.TestCase):
     self.assertTrue(has_lead())
     car.step(4, lead=False)
     self.assertFalse(has_lead())
+
+  def test_lead_distance_sent(self):
+    car = MazdaCar()
+    self.own(car)
+    sigs = car.packer.dbc.name_to_msg["CRZ_CTRL"].sigs
+
+    def distance():
+      return sigs["RADAR_LEAD_RELATIVE_DISTANCE"].get_raw_value(car.sent(0x21c, 0)[-1][2])
+
+    car.step(60, lead=True)
+    self.assertEqual(LEAD_STANDSTILL_LEVEL, distance())  # stopped behind it
+    car.speed_kph = 50.
+    car.step(10, lead=True)
+    self.assertEqual(LEAD_NO_LEVEL, distance())  # no level given
+    for level in (1, 4, 5):
+      car.CI.CC.lead_distance_level = level
+      car.step(2, lead=True)
+      self.assertEqual(level, distance())
+    car.step(110, lead=False)
+    self.assertEqual(0, distance())
 
   def test_moving_takeover_attribute(self):
     car = MazdaCar()

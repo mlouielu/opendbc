@@ -172,8 +172,8 @@ def create_crz_info(packer, bus: int, counter: int, engaged: bool, armed: bool, 
 
 
 def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: bool, distance_bars: int,
-                    lead: bool, standstill: bool, high_beam: bool, hands_on_warning: bool):
-  """CRZ_CTRL in place of the radar"""
+                    lead_distance: int, high_beam: bool, hands_on_warning: bool):
+  """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest"""
   values = {
     "MSG_1_INV": 1,
     "MSG_1_INV_COPY": 1,
@@ -183,8 +183,8 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
     # 1 is four bars, 4 is one bar
     "DISTANCE_SETTING": 5 - (distance_bars or 2) if (engaged or armed) else 0,
     "ACC_ACTIVE_2": engaged and not body_holding,
-    "RADAR_HAS_LEAD": lead,
-    "RADAR_LEAD_RELATIVE_DISTANCE": (3 if standstill else 2) if lead else 0,
+    "RADAR_HAS_LEAD": lead_distance > 0,
+    "RADAR_LEAD_RELATIVE_DISTANCE": lead_distance,
     # the radar relays the camera's auto high beam request to the body
     "NEW_SIGNAL_3": high_beam,
     # and mirrors the hands on wheel warning for the cluster

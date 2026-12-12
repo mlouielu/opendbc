@@ -17,6 +17,9 @@ LEAD_SEEN_BEFORE_SHOW = 0.5   # s
 LEAD_LOST_BEFORE_CLEAR = 1.0  # s
 RADAR_BUSES = (0, 2)      # the panda doesn't forward what it sends: the body reads bus 0, the camera bus 2
 
+LEAD_STANDSTILL_LEVEL = 3  # RADAR_LEAD_RELATIVE_DISTANCE behind a stopped lead, as stock
+LEAD_NO_LEVEL = 2          # a lead without a level given
+
 HasLead = tuple[bool, int | None]  # (RADAR_HAS_LEAD as sent, frame since which leadVisible has said otherwise)
 
 
@@ -45,14 +48,18 @@ class CarController(CarControllerBase):
     # openpilot longitudinal. Set from outside opendbc, read every frame:
     # moving_takeover_max_kph: developer only, also silence the radar while driving in D below this speed (km/h). 0 is off
     # radar_release_requested: give the radar back to stock and keep it there while set, e.g. before shutdown
+    # lead_distance_level: how far the lead is for the cluster, RADAR_LEAD_RELATIVE_DISTANCE 1 (farthest) to 5 (nearest),
+    # None when unknown
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
+    self.lead_distance_level: int | None = None
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
     self.long_control = LongControl()
     self.accel = 0.
     self.cancel_frames = 0
     self.has_lead: HasLead = (False, None)
+    self.lead_distance = 0
     self.radar_msg_frames = 0
     self.crz_info_counter = 0
     self.radar_counter = 0
@@ -148,6 +155,14 @@ class CarController(CarControllerBase):
 
     # whether openpilot is engaged or not, the lead icon on the cluster comes from the CRZ_CTRL sent below
     self.has_lead = trail_lead(self.has_lead, CC.hudControl.leadVisible, self.frame)
+    if not self.has_lead[0]:
+      self.lead_distance = 0
+    elif CS.out.standstill:
+      self.lead_distance = LEAD_STANDSTILL_LEVEL
+    elif self.lead_distance_level is None:
+      self.lead_distance = LEAD_NO_LEVEL
+    else:
+      self.lead_distance = min(max(self.lead_distance_level, 1), 5)
 
     if not actions.frames_on:
       self.radar_msg_frames = 0
@@ -159,8 +174,8 @@ class CarController(CarControllerBase):
         can_sends.append(mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
                                                   CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching))
         can_sends.append(mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
-                                                  CC.hudControl.leadDistanceBars, self.has_lead[0], CS.out.standstill,
-                                                  CS.cam_high_beam, steer_required))
+                                                  CC.hudControl.leadDistanceBars, self.lead_distance, CS.cam_high_beam,
+                                                  steer_required))
       self.crz_info_counter = (self.crz_info_counter + 1) % 16
     if self.radar_msg_frames % 10 == 0:
       for bus in RADAR_BUSES:

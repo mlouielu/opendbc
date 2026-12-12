@@ -56,8 +56,8 @@ class TestRadarFrames(unittest.TestCase):
     self.assertEqual(0x40, dat[6] & 0x40)
     self.assertEqual(base[7], dat[7])
 
-  def crz_ctrl(self, engaged=False, armed=False, body_holding=False, bars=2, lead=False, standstill=False, high_beam=False, warning=False):
-    return mazdacan.create_crz_ctrl(self.packer, 0, engaged, armed, body_holding, bars, lead, standstill, high_beam, warning)[1]
+  def crz_ctrl(self, engaged=False, armed=False, body_holding=False, bars=2, lead_distance=0, high_beam=False, warning=False):
+    return mazdacan.create_crz_ctrl(self.packer, 0, engaged, armed, body_holding, bars, lead_distance, high_beam, warning)[1]
 
   def test_crz_ctrl(self):
     self.assertEqual(bytes.fromhex("02010F0000000000"), self.crz_ctrl(armed=True))
@@ -74,9 +74,9 @@ class TestRadarFrames(unittest.TestCase):
 
   def test_crz_ctrl_lead(self):
     sigs = self.packer.dbc.name_to_msg["CRZ_CTRL"].sigs
-    for lead, standstill, distance in ((False, False, 0), (False, True, 0), (True, False, 2), (True, True, 3)):
-      dat = self.crz_ctrl(armed=True, lead=lead, standstill=standstill)
-      self.assertEqual(int(lead), sigs["RADAR_HAS_LEAD"].get_raw_value(dat))
+    for distance in range(6):
+      dat = self.crz_ctrl(armed=True, lead_distance=distance)
+      self.assertEqual(int(distance > 0), sigs["RADAR_HAS_LEAD"].get_raw_value(dat))
       self.assertEqual(distance, sigs["RADAR_LEAD_RELATIVE_DISTANCE"].get_raw_value(dat))
 
   def test_crz_ctrl_relays(self):

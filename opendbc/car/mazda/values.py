@@ -16,7 +16,8 @@ class CarControllerParams:
   STEER_DELTA_UP = 10             # torque increase per refresh
   STEER_DELTA_DOWN = 25           # torque decrease per refresh
   STEER_DRIVER_ALLOWANCE = 15     # allowed driver torque before start limiting
-  STEER_DRIVER_MULTIPLIER = 1     # weight driver torque
+  # the driver's torque reads only ~20-50 when steering firmly against openpilot: give way fully by 35
+  STEER_DRIVER_MULTIPLIER = 40    # weight driver torque
   STEER_DRIVER_FACTOR = 1         # from dbc
   STEER_STEP = 1  # 100 Hz
 

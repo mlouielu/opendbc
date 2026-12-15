@@ -5,6 +5,8 @@ from opendbc.car.interfaces import CarStateBase
 from opendbc.car.mazda.radar_takeover import MainSwitch, RadarObservation, RadarTakeover, UdsReply
 from opendbc.car.mazda.values import CAR, DBC, LKAS_LIMITS
 
+STOCK_CRZ_INFO_BYTES = ("ERROR_STATUS", "BYTE_1", "BYTE_2", "BYTE_3", "BYTE_4", "BYTE_5", "CTR1", "CHKSUM")  # bytes 0 to 7
+
 ButtonType = structs.CarState.ButtonEvent.Type
 
 
@@ -157,9 +159,12 @@ class CarState(CarStateBase):
     laneinfo = cp_cam.vl_all["CAM_LANEINFO"]
     camera = [tuple(map(bool, s)) for s in zip(laneinfo["NO_ERR_BIT"], laneinfo["ERR_BIT"], laneinfo["BIT2"], strict=True)]
 
+    # the radar's own CRZ_INFO this frame (openpilot's echoes come back on another source), whole, for the probe
+    info = cp.vl_all["CRZ_INFO"]
+    self.stock_crz_info = bytes(int(info[s][-1]) for s in STOCK_CRZ_INFO_BYTES) if len(info["CHKSUM"]) else None
+
     self.radar.observe(RadarObservation(
-      # only the radar's own, not openpilot's echoes
-      stock_frames=len(cp.vl_all["CRZ_INFO"]["CHKSUM"]),
+      stock_frames=len(info["CHKSUM"]),
       pedals_received=len(pedals["ACC_ACTIVE"]) > 0,
       engine_data_received=len(cp.vl_all["ENGINE_DATA"]["SPEED"]) > 0,
       can_valid=self.out.canValid,  # the previous frame's

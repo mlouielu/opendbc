@@ -1,6 +1,8 @@
 import unittest
 
 from opendbc.can import CANPacker
+from opendbc.car.mazda import mazdacan
+from opendbc.car.mazda.radar_probe import PROBE_OFFSETS
 from opendbc.car import DT_CTRL, gen_empty_fingerprint, structs
 from opendbc.car.mazda.carcontroller import LEAD_NO_LEVEL, LEAD_STANDSTILL_LEVEL
 from opendbc.car.mazda.interface import CarInterface
@@ -29,6 +31,7 @@ class MazdaCar:
     self.speed_kph = 0.
     self.body_hold = False
     self.camera_booting = False
+    self.radar_accel = -0.3  # the radar's own ACCEL_CMD while its MRCC is engaged
 
     self.sends: list[tuple[int, int, bytes, int]] = []  # (frame, addr, dat, bus)
     self.CS = None
@@ -59,7 +62,7 @@ class MazdaCar:
       msgs.append(p.make_can_msg("PEDALS", 0, {"ACC_OFF": self.main_on and not self.acc_active, "ACC_ACTIVE": self.acc_active,
                                                 "BRAKE_ON": self.brake, "BRAKE_ON_INV": not self.brake}))
       if self.radar_talking:
-        msgs.append(p.make_can_msg("CRZ_INFO", 0, {}))
+        msgs.append(mazdacan.create_crz_info(p, 0, f // 2, self.acc_active, self.main_on, self.brake, self.radar_accel, False, False))
         msgs.append(p.make_can_msg("CRZ_CTRL", 0, {"CRZ_ACTIVE": self.acc_active, "CRZ_AVAILABLE": self.main_on}))
     if f % 50 == 0:
       msgs.append(p.make_can_msg("CAM_LANEINFO", 2, {"NO_ERR_BIT": self.camera_booting}))
@@ -457,6 +460,52 @@ class TestMazdaLongitudinal(unittest.TestCase):
     car.CI.CC.moving_takeover_max_kph = 60.
     car.step()
     self.assertEqual(1, len(car.sent(0x764, dat=UDS_PROGRAMMING_SESSION)))
+
+
+class TestRadarProbe(unittest.TestCase):
+  """radar_probe.py on the car: the driver's MRCC drives, the radar stays stock, and a copy of its frame goes out"""
+  def probing_car(self, speed_kph=60.):
+    car = MazdaCar()
+    car.acc_active = True
+    car.speed_kph = speed_kph
+    car.CI.CC.radar_probe_enabled = True
+    car.CI.CC.radar_release_requested = True  # as card sets it while probing: the radar keeps the bus
+    return car
+
+  def test_copies_of_the_radar_frame_with_the_counter_under_test(self):
+    car = self.probing_car()
+    car.step(450)
+    self.assertEqual([], car.sent(0x764))  # never asked to be quiet
+    probes = car.sent(0x21b, bus=0)
+    self.assertEqual(5, len(probes))
+    for (f, _, dat, _), offset in zip(probes, PROBE_OFFSETS, strict=True):
+      self.assertEqual(0, f % 2)  # the frame the radar's frame came in
+      radar_counter = (f // 2) % 16
+      self.assertEqual((radar_counter + offset) % 16, dat[6] & 0x0F)
+      # ACCEL_CMD -0.3 shifted by 0.05, the rest as the radar sent it
+      self.assertEqual(3789 + 51, ((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5))
+      self.assertTrue(dat[4] & 0x02)  # ACC_ACTIVE
+      self.assertEqual(mazdacan.crz_info_inverted_sum(dat), dat[7])
+    self.assertEqual(100, probes[1][0] - probes[0][0])
+    self.assertEqual([], car.sent(0x21b, bus=2))
+
+  def test_only_while_the_radar_drives_at_speed(self):
+    car = self.probing_car(speed_kph=20.)
+    car.step(300)
+    self.assertEqual([], car.sent(0x21b))
+    car.speed_kph = 60.
+    car.step(300)
+    self.assertEqual(3, len(car.sent(0x21b)))
+    car.acc_active = False  # the driver cancelled: nothing to copy
+    car.step(300)
+    self.assertEqual(3, len(car.sent(0x21b)))
+
+  def test_off_by_default(self):
+    car = MazdaCar()
+    car.acc_active = True
+    car.speed_kph = 60.
+    car.step(300)
+    self.assertEqual([], car.sent(0x21b))
 
 
 if __name__ == "__main__":

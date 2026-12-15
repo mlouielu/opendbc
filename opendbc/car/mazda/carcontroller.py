@@ -4,7 +4,8 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import LongControl
-from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarTakeover
+from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
+from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.values import CarControllerParams, Buttons
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -50,9 +51,11 @@ class CarController(CarControllerBase):
     # radar_release_requested: give the radar back to stock and keep it there while set, e.g. before shutdown
     # lead_distance_level: how far the lead is for the cluster, RADAR_LEAD_RELATIVE_DISTANCE 1 (farthest) to 5 (nearest),
     # None when unknown
+    # radar_probe_enabled: developer only, probe the PCM's counter rule while the driver's MRCC drives (radar_probe.py)
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
+    self.radar_probe_enabled = False
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
     self.long_control = LongControl()
@@ -63,6 +66,7 @@ class CarController(CarControllerBase):
     self.radar_msg_frames = 0
     self.crz_info_counter = 0
     self.radar_counter = 0
+    self.probe = RadarProbe()
 
   @property
   def radar_released(self) -> bool:
@@ -177,6 +181,12 @@ class CarController(CarControllerBase):
 
     if not actions.frames_on:
       self.radar_msg_frames = 0
+      # the radar drives. If asked, a copy of its frame with another counter now and then, on bus 0 for the PCM
+      allowed = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
+                 CS.out.vEgo > PROBE_MIN_SPEED and not CS.out.brakePressed and not CS.out.gasPressed)
+      probe = self.probe.update(self.radar_probe_enabled, allowed, CS.stock_crz_info, self.frame)
+      if probe is not None:
+        can_sends.append((CRZ_INFO_ADDR, probe, 0))
       return can_sends
 
     # in the radar's place, from the frame openpilot takes over: CRZ_INFO and CRZ_CTRL at 50 Hz, the rest at 10 Hz

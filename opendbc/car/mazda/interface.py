@@ -4,12 +4,14 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.mazda.carcontroller import CarController
 from opendbc.car.mazda.carstate import CarState
+from opendbc.car.mazda.radar_interface import RadarInterface
 from opendbc.car.mazda.values import CAR, LKAS_LIMITS, MazdaSafetyFlags
 
 
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
+  RadarInterface = RadarInterface
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
@@ -33,6 +35,8 @@ class CarInterface(CarInterfaceBase):
     ret.alphaLongitudinalAvailable = candidate == CAR.MAZDA_CX5_2022
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
     if ret.openpilotLongitudinalControl:
+      # the radar's tracks, while it is alive: with its own MRCC or the radar shadow, not while silenced
+      ret.radarUnavailable = False
       ret.safetyConfigs[0].safetyParam |= MazdaSafetyFlags.LONG.value
       # the stock standstill hold is -1.0 m/s^2
       ret.stopAccel = -1.0

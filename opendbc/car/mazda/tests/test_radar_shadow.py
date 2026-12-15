@@ -1,0 +1,178 @@
+import unittest
+
+from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, JERK_UP
+from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
+from opendbc.car.mazda.radar_probe import crz_info_probe
+from opendbc.car.mazda.radar_shadow import (BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, RADAR_FRAME_DT, Arbiter, RadarShadow,
+                                            crz_info_accel, crz_info_stop_bits)
+
+# the radar's engaged frame: ACCEL_CMD -0.3 (raw 3789), ACC_ACTIVE, ACC_SET_ALLOWED, NEW_SIGNAL_7, counter 5
+ENGAGED = bytes.fromhex("01FFE1D9A6800500")
+ENGAGED = ENGAGED[:7] + bytes([crz_info_inverted_sum(ENGAGED)])
+STANDBY = bytes.fromhex("01FFE3FFC000005D")  # cruise not engaged
+STEP = JERK_UP * RADAR_FRAME_DT
+RAW = 1 / 1024
+
+
+def radar(accel: float, counter: int = 5) -> bytes:
+  """the radar's engaged frame asking for accel"""
+  return crz_info_probe(ENGAGED, counter, accel - crz_info_accel(ENGAGED))
+
+
+def with_bits(dat: bytes, byte: int, mask: int) -> bytes:
+  dat = bytearray(dat)
+  dat[byte] |= mask
+  dat[7] = crz_info_inverted_sum(dat)
+  return bytes(dat)
+
+
+class TestFrame(unittest.TestCase):
+  def test_decodes_the_radar_frame(self):
+    self.assertAlmostEqual(-0.3, crz_info_accel(ENGAGED), delta=RAW)
+    self.assertAlmostEqual(-2.0, crz_info_accel(radar(-2.0)), delta=RAW)
+    self.assertFalse(crz_info_stop_bits(ENGAGED))
+    for byte, mask in ((5, 0x04), (6, 0x10), (6, 0x40)):  # STOPPING, STOPPING_2, RESUME_UNLATCHING
+      self.assertTrue(crz_info_stop_bits(with_bits(ENGAGED, byte, mask)))
+
+
+class TestArbiter(unittest.TestCase):
+  def settle(self, arb, radar_accel, plan, frames=200, standstill=False):
+    out = [arb.update(radar_accel, plan, standstill) for _ in range(frames)]
+    return out[-1]
+
+  def test_openpilot_has_the_command_in_ordinary_cruise(self):
+    arb = Arbiter()
+    arb.reset(-0.3)
+    self.assertAlmostEqual(0.5, self.settle(arb, -0.3, 0.5))   # more than the radar asks
+    self.assertAlmostEqual(-1.2, self.settle(arb, 0.4, -1.2))  # and less
+    self.assertFalse(arb.radar_priority)
+
+  def test_hard_radar_braking_is_never_weakened(self):
+    arb = Arbiter()
+    arb.reset(0.2)
+    self.settle(arb, 0.2, 0.6)
+    # the radar slams on the brakes: the very next copy carries its command, no ramp on the way down
+    self.assertEqual(-3.0, arb.update(-3.0, 0.6))
+    self.assertTrue(arb.radar_priority)
+    # openpilot braking even harder still goes through
+    self.assertEqual(-3.4, arb.update(-3.0, -3.4))
+
+  def test_priority_has_hysteresis(self):
+    arb = Arbiter()
+    arb.reset(0.)
+    arb.update(BRAKE_PRIORITY_ON - 0.01, 0.5)
+    self.assertTrue(arb.radar_priority)
+    mid = (BRAKE_PRIORITY_ON + BRAKE_PRIORITY_OFF) / 2
+    self.assertLessEqual(arb.update(mid, 0.5), mid)  # between the thresholds: still no more than the radar's
+    self.assertTrue(arb.radar_priority)
+    arb.update(BRAKE_PRIORITY_OFF + 0.01, 0.5)
+    self.assertFalse(arb.radar_priority)
+    # and coming from above, the same mid value doesn't take it
+    arb.update(mid, 0.5)
+    self.assertFalse(arb.radar_priority)
+
+  def test_the_command_comes_back_without_a_step(self):
+    arb = Arbiter()
+    arb.reset(0.)
+    arb.update(-3.0, 0.5)
+    last = arb.accel
+    for _ in range(100):
+      accel = arb.update(0., 0.5)
+      self.assertLessEqual(accel - last, STEP + 1e-9)
+      last = accel
+    self.assertAlmostEqual(0.5, last)
+
+  def test_at_a_standstill_only_the_radar_launches(self):
+    arb = Arbiter()
+    arb.reset(-0.5)
+    self.assertAlmostEqual(-0.5, self.settle(arb, -0.5, 1.0, standstill=True))  # openpilot can't go before the radar
+    self.assertAlmostEqual(-1.0, self.settle(arb, 0.8, -1.0, standstill=True))  # but it can hold the stop
+
+  def test_bounded(self):
+    arb = Arbiter()
+    arb.reset(0.)
+    self.assertEqual(ACCEL_MIN, arb.update(0., -9.))
+    self.assertAlmostEqual(ACCEL_MAX, self.settle(arb, 0., 9.))
+
+
+class TestRadarShadow(unittest.TestCase):
+  def run_shadow(self, frames, plan=0.5, radar_accel=-0.3, v_ego=20., shadow=None, start=0, **kw):
+    """the radar's frame every other control frame, its counter counting up, as on the bus"""
+    shadow, out = shadow or RadarShadow(), []
+    for f in range(start, start + frames):
+      stock = radar(radar_accel, f // 2) if f % 2 == 0 else None
+      dat = shadow.update(kw.get("enabled", True), kw.get("allowed", True), stock, plan, v_ego, kw.get("standstill", False))
+      if dat is not None:
+        out.append((f, dat))
+    return shadow, out
+
+  def test_a_copy_behind_every_radar_frame(self):
+    shadow, out = self.run_shadow(400)
+    self.assertEqual(list(range(0, 400, 2)), [f for f, _ in out])
+    self.assertTrue(shadow.active)
+    self.assertEqual(200, shadow.sent)
+    for f, dat in out:
+      stock = radar(-0.3, f // 2)
+      self.assertEqual((f // 2 + 1) % 16, dat[6] & 0x0F)  # the radar's counter + 1
+      self.assertEqual(crz_info_inverted_sum(dat), dat[7])
+      # everything but ACCEL_CMD, the counter and the checksum as the radar sent it
+      self.assertEqual(stock[:2], dat[:2])
+      self.assertEqual(stock[2] & 0xFC, dat[2] & 0xFC)
+      self.assertEqual(stock[4] & 0x1F, dat[4] & 0x1F)
+      self.assertEqual(stock[5], dat[5])
+      self.assertEqual(stock[6] & 0xF0, dat[6] & 0xF0)
+    self.assertAlmostEqual(0.5, crz_info_accel(out[-1][1]), delta=RAW)
+
+  def test_starts_from_the_radars_command(self):
+    _, out = self.run_shadow(100, plan=1.0, radar_accel=-0.3)
+    accels = [crz_info_accel(dat) for _, dat in out]
+    self.assertLessEqual(accels[0] - -0.3, STEP + RAW)
+    for a, b in zip(accels, accels[1:], strict=False):
+      self.assertLessEqual(b - a, STEP + RAW)
+
+  def test_the_radars_hard_brake_goes_out_at_once(self):
+    shadow, _ = self.run_shadow(200, plan=0.5, radar_accel=0.)
+    _, out = self.run_shadow(2, plan=0.5, radar_accel=-3.0, shadow=shadow, start=200)
+    self.assertAlmostEqual(-3.0, crz_info_accel(out[0][1]), delta=RAW)
+    self.assertTrue(shadow.radar_priority)
+
+  def test_off_and_not_allowed_send_nothing(self):
+    for kw in ({"enabled": False}, {"allowed": False}):
+      shadow, out = self.run_shadow(100, **kw)
+      self.assertEqual([], out)
+      self.assertFalse(shadow.active)
+    # allowed, then not: stops on that frame
+    shadow, _ = self.run_shadow(100)
+    _, out = self.run_shadow(100, shadow=shadow, start=100, allowed=False)
+    self.assertEqual([], out)
+    self.assertFalse(shadow.active)
+    self.assertFalse(shadow.radar_priority)
+
+  def test_never_copies_what_it_must_not(self):
+    refused = [
+      STANDBY,                                                 # the radar's cruise isn't engaged
+      ENGAGED[:7] + bytes([ENGAGED[7] ^ 0x01]),                # a checksum not reproduced here
+      ENGAGED[:7],
+      with_bits(ENGAGED, 5, 0x04),                             # STOPPING: the radar's stop stays whole
+      with_bits(ENGAGED, 6, 0x10),                             # STOPPING_2
+      with_bits(ENGAGED, 6, 0x40),                             # RESUME_UNLATCHING
+      radar(ACCEL_MIN - 0.2),                                  # braking harder than openpilot may send
+      radar(ACCEL_MAX + 0.5),
+    ]
+    for stock in refused:
+      shadow, _ = self.run_shadow(100)
+      self.assertIsNone(shadow.update(True, True, stock, 0.5, 20., False), stock.hex())
+      self.assertFalse(shadow.active)
+
+  def test_standstill_takes_the_lower(self):
+    _, out = self.run_shadow(200, plan=1.0, radar_accel=-0.5, v_ego=0., standstill=True)
+    self.assertAlmostEqual(-0.5, crz_info_accel(out[-1][1]), delta=RAW)
+
+  def test_the_plan_is_shaped_like_an_owned_command(self):
+    # at highway speed the positive command is capped as when openpilot owns the radar (longcontrol's ceiling)
+    _, out = self.run_shadow(600, plan=2.0, radar_accel=0., v_ego=30.)
+    self.assertLess(crz_info_accel(out[-1][1]), 0.7)
+
+
+if __name__ == "__main__":
+  unittest.main()

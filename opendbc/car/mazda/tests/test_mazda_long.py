@@ -32,6 +32,7 @@ class MazdaCar:
     self.body_hold = False
     self.camera_booting = False
     self.stock_aeb = False  # the camera's AEB_NOT_ENGAGED drops
+    self.sbs_setting: int | None = 2  # the camera's SBS_SCBC, None before its first CAM_SETTINGS
     self.radar_accel = -0.3  # the radar's own ACCEL_CMD while its MRCC is engaged
 
     self.sends: list[tuple[int, int, bytes, int]] = []  # (frame, addr, dat, bus)
@@ -57,6 +58,8 @@ class MazdaCar:
       p.make_can_msg("CAM_LKAS", 2, {}),
       p.make_can_msg("CAM_PEDESTRIAN", 2, {"AEB_NOT_ENGAGED": not self.stock_aeb}),
     ]
+    if self.sbs_setting is not None and f % 10 == 0:
+      msgs.append(p.make_can_msg("CAM_SETTINGS", 2, {"SBS_SCBC": self.sbs_setting}))
     if f % 10 == 0:
       msgs.append(p.make_can_msg("CRZ_BTNS", 0, {}))
     if f % 2 == 0:
@@ -675,6 +678,19 @@ class TestRadarShadow(unittest.TestCase):
     resumed = car.sent(0x21b, bus=0)[quiet:]
     self.assertGreater(len(resumed), 0)
     self.assertLess(accel_raw(resumed[0][2]), 4096 - 200)
+
+  def test_sbs_switched_off_is_read_and_changes_nothing(self):
+    car = self.shadowing_car()
+    car.sbs_setting = None
+    car.step(100, accel=0.5)
+    self.assertFalse(car.CI.CS.sbs_off)  # nothing said yet
+    car.sbs_setting = 2
+    car.step(100, accel=0.5)
+    self.assertFalse(car.CI.CS.sbs_off)
+    car.sbs_setting = 1
+    car.step(100, accel=0.5)
+    self.assertTrue(car.CI.CS.sbs_off)
+    self.assertTrue(car.CI.CC.shadow.active)  # a warning only: the copies go on
 
   def test_not_while_openpilot_owns_the_radar(self):
     car = MazdaCar()

@@ -33,6 +33,7 @@ class CarState(CarStateBase):
     self.body_hold = False
     self.dsc_braking = False
     self.stock_aeb = False  # the stock system brakes for a collision (assumed signal, see update)
+    self.sbs_off = False  # the driver switched the stock collision braking (SBS) off
     self.crz_events_accel_request: list[float] = []  # the PCM's ACCEL_REQUEST samples this frame: the command it acts on
     self.cam_high_beam = False
 
@@ -135,6 +136,12 @@ class CarState(CarStateBase):
       # camera's first frame it reads 0 too: stock+OP then waits for it
       self.stock_aeb = cp_cam.vl["CAM_PEDESTRIAN"]["AEB_NOT_ENGAGED"] == 0
 
+    if self.CP.openpilotLongitudinalControl:
+      # the camera's copy of the SBS setting: 2 on in every frame of seven drives (4a to 60), 1 off by the DBC, which
+      # no drive has shown. Only the setting: nothing known says the camera or the radar has failed. Off only once
+      # the msg has come, as its signals read 0 before
+      self.sbs_off = cp_cam.ts_nanos["CAM_SETTINGS"]["SBS_SCBC"] > 0 and cp_cam.vl["CAM_SETTINGS"]["SBS_SCBC"] != 2
+
     # cruise control button events: distance, inc, and dec
     prev_distance_button = self.distance_button
     prev_accel_button = self.accel_button
@@ -219,7 +226,7 @@ class CarState(CarStateBase):
         ("EPB", float('nan')),
         ("NEW_MSG_33", float('nan')),
       ]
-      cam_messages = [("CAM_LANEINFO", 2)]
+      cam_messages = [("CAM_LANEINFO", 2), ("CAM_SETTINGS", float('nan'))]
 
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),

@@ -475,7 +475,8 @@ class TestRadarProbe(unittest.TestCase):
   def test_copies_of_the_radar_frame_with_the_counter_under_test(self):
     car = self.probing_car()
     car.step(450)
-    self.assertEqual([], car.sent(0x764))  # never asked to be quiet
+    # never asked to be quiet; a release request while stock sends the radar one defaultSession request, as always
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
     probes = car.sent(0x21b, bus=0)
     self.assertEqual(5, len(probes))
     for (f, _, dat, _), offset in zip(probes, PROBE_OFFSETS, strict=True):

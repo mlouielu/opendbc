@@ -191,6 +191,7 @@ class CarController(CarControllerBase):
                       not CS.out.brakePressed and not CS.out.gasPressed)
       # openpilot's acceleration behind each of the radar's frames, on bus 0 for the PCM. Anything missing and no
       # copy goes out: the radar's own next frame is taken again
+      self.shadow.observe(CS.crz_events_accel_request, CS.out.standstill)
       shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled, stock_drives and CC.longActive,
                                   CS.stock_crz_info, CC.actuators.accel, CS.out.vEgo, CS.out.standstill)
       if shadow is not None:

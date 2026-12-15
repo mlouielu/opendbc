@@ -626,6 +626,12 @@ class TestRadarShadow(unittest.TestCase):
     self.assertAlmostEqual(4096 + 512, accel_raw(copies[-1][2]), delta=1)
     self.assertAlmostEqual(0.5, car.actuators.accel, delta=0.002)
 
+  def test_the_pcms_request_tells_who_it_follows(self):
+    # the harness's PCM sends no ACCEL_REQUEST near either command: nothing to tell, and nothing breaks
+    car = self.shadowing_car()
+    car.step(400, accel=0.5)
+    self.assertIsNone(car.CI.CC.shadow.pcm_share)
+
   def test_the_radars_hard_brake_wins(self):
     car = self.shadowing_car()
     car.step(400, accel=0.5)

@@ -1,0 +1,131 @@
+"""openpilot's acceleration with the stock radar alive: a copy behind each of the radar's CRZ_INFO frames.
+
+The radar is never silenced. The driver's own MRCC is engaged and the radar keeps sending CRZ_INFO, so whatever it
+does on the bus, emergency braking included, is still there. Right after each radar frame a copy of it goes out on
+bus 0 with the counter one further and openpilot's ACCEL_CMD; every other bit is the radar's.
+
+Why the PCM takes the copy (acceptance probe, drive 0000005d, reports/mazda-pcm-crz-info.md): it accepts a
+CRZ_INFO whose checksum is right and whose counter differs from the last one it accepted, read from a one-frame
+buffer every 10 ms or less. Once it has read the copy of frame k (counter k+1), the radar's own frame k+1 is a
+repeat and is dropped, and the copy behind that one is taken: openpilot holds the command for as long as each copy
+is read before the radar's next frame, 20 ms later. A copy that comes too late loses that one cycle to the radar's
+frame. From here a copy leaves 3 to 16 ms after the radar's frame (pandad polls every 10 ms); on drives 47 and 48
+copies sent this way held the PCM's request through most of every 100 ms burst. Stop sending and the radar's next
+frame is taken again: the fallback is the stock car, and nothing has to be handed back.
+
+What goes in the copy:
+- Selector (override) control, Astrom & Hagglund, Advanced PID Control (2006); Glattfelder & Schaufelberger, Control
+  Systems with Input and Output Constraints (2003): of two controllers on one actuator the more conservative command
+  wins while the constraint is active. Here the constraint is the radar braking hard: then the copy carries
+  min(radar, openpilot), so it never asks for less braking than the radar's frame did. The same low select applies
+  at a standstill, so openpilot can hold a stop but only the radar launches from one. A collision-mitigation request
+  having priority over ACC is ISO 22839 and UN R152.
+- Hysteresis on that switch, Liberzon, Switching in Systems and Control (2003): priority is taken below
+  BRAKE_PRIORITY_ON and given back above BRAKE_PRIORITY_OFF, so a radar command sitting at the threshold doesn't chatter.
+- Bumpless transfer, Hanus, Kinnaert & Henrotte, Automatica 23(6), 1987: the command starts from the radar's own on
+  the first copy and may rise by at most JERK_UP from the last one sent, so taking over and getting the command back
+  after the radar braked are both smooth. Falling is never limited.
+- HEURISTIC: the two thresholds. -1.5 m/s^2 is the value the race simulation (mazda_pcm_twin.py) was run with, not a
+  derived one. The grounded alternatives are the pure low select (BRAKE_PRIORITY_ON = +inf: openpilot may only ever
+  brake more than the radar) or a threshold taken from the radar's own command statistics once its emergency path is
+  identified.
+
+Never sent: without the radar's engaged frame and a checksum reproduced here, on a frame with a stop or unlatch bit
+(the radar's stop and go stay whole), or when the radar's command is outside what openpilot may send.
+"""
+from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, JERK_UP, LongControl
+from opendbc.car.mazda.radar_probe import crz_info_probe
+
+RADAR_FRAME_DT = 0.02        # s, CRZ_INFO is 50 Hz
+BRAKE_PRIORITY_ON = -1.5     # m/s^2: the radar brakes harder than this and its braking can't be weakened
+BRAKE_PRIORITY_OFF = -1.0    # and gives the command back above this
+
+
+def crz_info_accel(dat: bytes) -> float:
+  """ACCEL_CMD, 13 bits from bit 17, 1/1024 m/s^2 offset -4"""
+  return (((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5)) / 1024 - 4
+
+
+def crz_info_stop_bits(dat: bytes) -> bool:
+  """STOPPING (bit 42), STOPPING_2 (bit 52) or RESUME_UNLATCHING (bit 54)"""
+  return bool(dat[5] & 0x04 or dat[6] & 0x50)
+
+
+class Arbiter:
+  """Which acceleration goes in the copy, one call per radar frame. No CAN in here: the race simulation runs it too"""
+  def __init__(self):
+    self.accel = 0.              # the last one sent
+    self.radar_priority = False  # the radar is braking hard: the lower of the two goes out
+
+  def reset(self, radar_accel: float) -> None:
+    self.accel = radar_accel
+    self.radar_priority = False
+
+  def update(self, radar_accel: float, plan: float, standstill: bool = False) -> float:
+    if radar_accel < BRAKE_PRIORITY_ON:
+      self.radar_priority = True
+    elif radar_accel > BRAKE_PRIORITY_OFF:
+      self.radar_priority = False
+    target = min(radar_accel, plan) if (self.radar_priority or standstill) else plan
+    target = min(max(target, ACCEL_MIN), ACCEL_MAX)
+    self.accel = min(target, self.accel + JERK_UP * RADAR_FRAME_DT)
+    return self.accel
+
+
+class RadarShadow:
+  def __init__(self):
+    self.active = False  # a copy went out behind the latest radar frame
+    self.arbiter = Arbiter()
+    self.shaper = LongControl()  # the plan shaped as when openpilot owns the radar, without its stop logic
+    self.plan = 0.
+    self.radar_accel = 0.
+    self.sent = 0
+
+  @property
+  def accel(self) -> float:
+    return self.arbiter.accel
+
+  @property
+  def radar_priority(self) -> bool:
+    return self.active and self.arbiter.radar_priority
+
+  def stop(self) -> None:
+    self.active = False
+
+  def _shape(self, plan: float, v_ego: float) -> float:
+    return self.shaper.update(True, True, plan, False, False, False, False, v_ego).accel
+
+  def update(self, enabled: bool, allowed: bool, stock_frame: bytes | None, plan: float, v_ego: float,
+             standstill: bool) -> bytes | None:
+    """One control frame. stock_frame: the radar's CRZ_INFO received this frame, None when none came. plan: the
+    acceleration openpilot asks for. Returns the copy to send on bus 0 now, or None"""
+    if not (enabled and allowed):
+      self.stop()
+      return None
+    if self.active:
+      self.plan = self._shape(plan, v_ego)
+    if stock_frame is None:
+      return None
+
+    radar_accel = crz_info_accel(stock_frame) if len(stock_frame) == 8 else ACCEL_MAX + 1
+    if crz_info_stop_bits(stock_frame) or not ACCEL_MIN <= radar_accel <= ACCEL_MAX:
+      self.stop()
+      return None
+    self.radar_accel = radar_accel
+    if not self.active:
+      self.shaper.reset()
+      self.shaper.last_accel = radar_accel
+      self.arbiter.reset(radar_accel)
+      self.plan = self._shape(plan, v_ego)
+
+    last = self.arbiter.accel
+    accel = self.arbiter.update(radar_accel, self.plan, standstill)
+    dat = crz_info_probe(stock_frame, (stock_frame[6] & 0x0F) + 1, accel - radar_accel)
+    if dat is None:  # not the radar's engaged frame, or a checksum not reproduced
+      self.arbiter.accel = last
+      self.stop()
+      return None
+    self.arbiter.accel = crz_info_accel(dat)  # as sent, to the bit
+    self.active = True
+    self.sent += 1
+    return dat

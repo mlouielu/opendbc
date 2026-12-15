@@ -2,7 +2,7 @@ import unittest
 
 from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
-from opendbc.car.mazda.radar_probe import PROBE_OFFSETS
+from opendbc.car.mazda.radar_probe import PROBE_TESTS
 from opendbc.car import DT_CTRL, gen_empty_fingerprint, structs
 from opendbc.car.mazda.carcontroller import LEAD_NO_LEVEL, LEAD_STANDSTILL_LEVEL
 from opendbc.car.mazda.interface import CarInterface
@@ -479,7 +479,7 @@ class TestRadarProbe(unittest.TestCase):
     self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
     probes = car.sent(0x21b, bus=0)
     self.assertEqual(5, len(probes))
-    for (f, _, dat, _), offset in zip(probes, PROBE_OFFSETS, strict=True):
+    for (f, _, dat, _), (_, offset) in zip(probes, PROBE_TESTS[:5], strict=True):
       self.assertEqual(0, f % 2)  # the frame the radar's frame came in
       radar_counter = (f // 2) % 16
       self.assertEqual((radar_counter + offset) % 16, dat[6] & 0x0F)
@@ -489,6 +489,20 @@ class TestRadarProbe(unittest.TestCase):
       self.assertEqual(mazdacan.crz_info_inverted_sum(dat), dat[7])
     self.assertEqual(100, probes[1][0] - probes[0][0])
     self.assertEqual([], car.sent(0x21b, bus=2))
+
+  def test_the_race_and_the_duplicates_follow(self):
+    car = self.probing_car()
+    car.step(720)
+    sent = car.sent(0x21b, bus=0)
+    self.assertEqual(5 + 5 + 10, len(sent))
+    race, dup = sent[5:10], sent[10:]
+    self.assertEqual([500, 502, 504, 506, 508], [f for f, *_ in race])  # one per radar frame
+    for f, _, dat, _ in race:
+      self.assertEqual((f // 2 + 1) % 16, dat[6] & 0x0F)
+    self.assertEqual(list(range(608, 618)), [f for f, *_ in dup])  # every control frame, a second later
+    for f, _, dat, _ in dup:
+      self.assertEqual((f // 2 + 1) % 16, dat[6] & 0x0F)  # the latest radar frame's counter + 1
+      self.assertEqual(3789 + 51, ((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5))
 
   def test_only_while_the_radar_drives_at_speed(self):
     car = self.probing_car(speed_kph=20.)

@@ -32,6 +32,7 @@ class CarState(CarStateBase):
     self.engagement_blocked = True
     self.body_hold = False
     self.dsc_braking = False
+    self.crz_events_accel_request: list[float] = []  # the PCM's ACCEL_REQUEST samples this frame, for the acceptance probe
     self.cam_high_beam = False
 
   def update(self, can_parsers) -> structs.CarState:
@@ -153,6 +154,7 @@ class CarState(CarStateBase):
     # the body holds a standstill itself (EPB, or Auto Hold); EPB's HOLD_STATE reads 0 on bodies without it
     self.body_hold = cp.vl["EPB"]["HOLD_STATE"] == 3 or cp.vl["GEAR"]["BRAKE_HOLD"] == 1
     self.dsc_braking = cp.vl["CRZ_EVENTS"]["BRAKE_REQUEST"] == 1 and cp.vl["NEW_MSG_33"]["BRAKE_ACTIVE"] == 1
+    self.crz_events_accel_request = [float(a) for a in cp.vl_all["CRZ_EVENTS"]["ACCEL_REQUEST"]]
 
     uds = cp.vl_all["RADAR_UDS_RESPONSE"]
     replies = [UdsReply(*map(int, r)) for r in zip(uds["PCI"], uds["SID"], uds["SUB"], uds["NRC"], strict=True)]

@@ -68,7 +68,8 @@ class CarController(CarControllerBase):
     self.has_lead: HasLead = (False, None)
     self.lead_distance = 0
     self.radar_msg_frames = 0
-    self.crz_info_counter = 0
+    self.crz_info_counter = 0  # bus 2 (the camera), and bus 0 too unless the acceptance probe has run
+    self.bus0_counter = 0      # bus 0 (the PCM), continued across the acceptance probe
     self.radar_counter = 0
     self.probe = RadarProbe()
     self.acceptance = AcceptanceProbe()
@@ -197,13 +198,16 @@ class CarController(CarControllerBase):
         can_sends.append((CRZ_INFO_ADDR, probe, 0))
       return can_sends
 
+    # developer only: the acceptance probe judges each frame under test live from the PCM's ACCEL_REQUEST (the onroad light)
+    self.acceptance.observe(CS.crz_events_accel_request)
+
     # in the radar's place, from the frame openpilot takes over: CRZ_INFO and CRZ_CTRL at 50 Hz, the rest at 10 Hz
     if self.radar_msg_frames % 2 == 0:
       # developer only: the acceptance probe overrides the bus-0 CRZ_INFO counter and accel while stopped, so the PCM's
       # echo in CRZ_EVENTS shows what it accepts. Bus 2 (the camera) always gets the clean monotonic frame
       # the probe runs at a dead stop with the driver off the gas (holding the brake is fine). Pressing gas ends it
       probe_allowed = engaged and CS.out.standstill and not CS.out.gasPressed
-      override = self.acceptance.update(self.acceptance_probe_enabled, probe_allowed, self.frame)
+      override = self.acceptance.update(self.acceptance_probe_enabled, probe_allowed, self.frame, self.bus0_counter)
       self.acceptance_injecting = override is not None
       for bus in RADAR_BUSES:
         if bus == 0 and override is not None:
@@ -215,11 +219,14 @@ class CarController(CarControllerBase):
             dat = dat[:7] + bytes([dat[7] ^ 0x01])
           can_sends.append((addr, dat, 0))
         else:
-          can_sends.append(mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
+          counter = self.bus0_counter if bus == 0 else self.crz_info_counter
+          can_sends.append(mazdacan.create_crz_info(self.packer, bus, counter, engaged, CS.main_on,
                                                     CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching))
         can_sends.append(mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
                                                   CC.hudControl.leadDistanceBars, self.lead_distance, CS.cam_high_beam,
                                                   steer_required))
+      # bus 0 continues from the probe's last counter when it hands back, so the PCM never sees a jump; bus 2 keeps its own
+      self.bus0_counter = ((override.counter if override is not None else self.bus0_counter) + 1) % 16
       self.crz_info_counter = (self.crz_info_counter + 1) % 16
     if self.radar_msg_frames % 10 == 0:
       for bus in RADAR_BUSES:

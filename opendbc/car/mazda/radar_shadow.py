@@ -30,15 +30,29 @@ What goes in the copy:
   brake more than the radar) or a threshold taken from the radar's own command statistics once its emergency path is
   identified.
 
+Which one the PCM took (Ownership): the PCM's own CRZ_EVENTS.ACCEL_REQUEST follows the ACCEL_CMD it acts on, within
+a row or so while moving (drives 47, 48). Each sample is compared with the copies and the radar's commands of the
+last MATCH_CYCLES cycles: within MATCH_TOL of a copy and of no radar command it is openpilot's, the other way round the
+radar's, and when it fits both or neither it isn't counted. So the share only says something while the two commands
+differ, and nothing at a standstill, where the PCM's request is rate limited. MATCH_TOL is from the measurement:
+ACCEL_REQUEST reads 0.001 off the command and its scale differs by up to 0.002 over the range.
+
 Never sent: without the radar's engaged frame and a checksum reproduced here, on a frame with a stop or unlatch bit
 (the radar's stop and go stay whole), or when the radar's command is outside what openpilot may send.
 """
+from collections import deque
+
 from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, JERK_UP, LongControl
 from opendbc.car.mazda.radar_probe import crz_info_probe
 
 RADAR_FRAME_DT = 0.02        # s, CRZ_INFO is 50 Hz
 BRAKE_PRIORITY_ON = -1.5     # m/s^2: the radar brakes harder than this and its braking can't be weakened
 BRAKE_PRIORITY_OFF = -1.0    # and gives the command back above this
+
+MATCH_TOL = 0.01     # m/s^2 between ACCEL_REQUEST and the command it follows
+MATCH_CYCLES = 5     # radar frames (100 ms) back a sample may be answering
+SHARE_WINDOW = 50    # ACCEL_REQUEST samples, 1 s
+SHARE_MIN = 10       # of them told apart before a share is given
 
 
 def crz_info_accel(dat: bytes) -> float:
@@ -72,10 +86,40 @@ class Arbiter:
     return self.accel
 
 
+class Ownership:
+  """Whose command the PCM follows, from its ACCEL_REQUEST"""
+  def __init__(self):
+    self.cycles: deque[tuple[float, float]] = deque(maxlen=MATCH_CYCLES)  # (copy, radar) ACCEL_CMD, newest last
+    self.verdicts: deque[bool | None] = deque(maxlen=SHARE_WINDOW)  # True openpilot's, False the radar's, None untold
+
+  def reset(self) -> None:
+    self.cycles.clear()
+    self.verdicts.clear()
+
+  def cycle(self, copy_accel: float, radar_accel: float) -> None:
+    """A copy went out behind a radar frame"""
+    self.cycles.append((copy_accel, radar_accel))
+
+  def observe(self, accel_request: float) -> None:
+    if not self.cycles:
+      return
+    ours = min(abs(accel_request - c) for c, _ in self.cycles) <= MATCH_TOL
+    radars = min(abs(accel_request - r) for _, r in self.cycles) <= MATCH_TOL
+    self.verdicts.append(None if ours == radars else ours)
+
+  @property
+  def share(self) -> float | None:
+    """Of the last second's samples that could be told apart, the part that followed openpilot's copy. None with
+    too few: the two commands are the same, or the PCM follows neither"""
+    told = [v for v in self.verdicts if v is not None]
+    return sum(told) / len(told) if len(told) >= SHARE_MIN else None
+
+
 class RadarShadow:
   def __init__(self):
     self.active = False  # a copy went out behind the latest radar frame
     self.arbiter = Arbiter()
+    self.ownership = Ownership()
     self.shaper = LongControl()  # the plan shaped as when openpilot owns the radar, without its stop logic
     self.plan = 0.
     self.radar_accel = 0.
@@ -89,8 +133,19 @@ class RadarShadow:
   def radar_priority(self) -> bool:
     return self.active and self.arbiter.radar_priority
 
+  @property
+  def pcm_share(self) -> float | None:
+    return self.ownership.share if self.active else None
+
   def stop(self) -> None:
     self.active = False
+    self.ownership.reset()
+
+  def observe(self, accel_requests: list[float], standstill: bool) -> None:
+    """The PCM's ACCEL_REQUEST samples of this control frame, before update"""
+    if self.active and not standstill:
+      for a in accel_requests:
+        self.ownership.observe(a)
 
   def _shape(self, plan: float, v_ego: float) -> float:
     return self.shaper.update(True, True, plan, False, False, False, False, v_ego).accel
@@ -126,6 +181,7 @@ class RadarShadow:
       self.stop()
       return None
     self.arbiter.accel = crz_info_accel(dat)  # as sent, to the bit
+    self.ownership.cycle(self.arbiter.accel, radar_accel)
     self.active = True
     self.sent += 1
     return dat

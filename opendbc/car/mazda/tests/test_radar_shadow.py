@@ -3,8 +3,8 @@ import unittest
 from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, JERK_UP
 from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
 from opendbc.car.mazda.radar_probe import crz_info_probe
-from opendbc.car.mazda.radar_shadow import (BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, RADAR_FRAME_DT, Arbiter, RadarShadow,
-                                            crz_info_accel, crz_info_stop_bits)
+from opendbc.car.mazda.radar_shadow import (BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, MATCH_TOL, RADAR_FRAME_DT, SHARE_MIN,
+                                            Arbiter, Ownership, RadarShadow, crz_info_accel, crz_info_stop_bits)
 
 # the radar's engaged frame: ACCEL_CMD -0.3 (raw 3789), ACC_ACTIVE, ACC_SET_ALLOWED, NEW_SIGNAL_7, counter 5
 ENGAGED = bytes.fromhex("01FFE1D9A6800500")
@@ -95,6 +95,51 @@ class TestArbiter(unittest.TestCase):
     self.assertAlmostEqual(ACCEL_MAX, self.settle(arb, 0., 9.))
 
 
+class TestOwnership(unittest.TestCase):
+  def run_pcm(self, takes, copy=0.5, radar=-0.3, own=None):
+    """a PCM that follows the copy (True) or the radar's frame (False) each cycle, its request read 0.001 off, a cycle late"""
+    own = own or Ownership()
+    last = None
+    for ours in takes:
+      if last is not None:
+        own.observe(last + 0.001)
+      own.cycle(copy, radar)
+      last = copy if ours else radar
+    return own
+
+  def test_the_share_is_what_the_pcm_followed(self):
+    self.assertEqual(1., self.run_pcm([True] * 60).share)
+    self.assertEqual(0., self.run_pcm([False] * 60).share)
+    self.assertAlmostEqual(0.75, self.run_pcm([True, True, True, False] * 15).share, delta=0.03)
+
+  def test_nothing_to_tell_while_the_commands_agree(self):
+    own = self.run_pcm([True] * 60, copy=-0.3, radar=-0.3 + MATCH_TOL / 2)
+    self.assertIsNone(own.share)
+
+  def test_a_request_that_fits_neither_isnt_counted(self):
+    own = Ownership()
+    for _ in range(60):
+      own.cycle(0.5, -0.3)
+      own.observe(0.1)  # e.g. rate limited between the two
+    self.assertIsNone(own.share)
+
+  def test_needs_enough_samples_and_forgets_after_a_second(self):
+    self.assertIsNone(self.run_pcm([True] * SHARE_MIN).share)  # one short: the first cycle has no request yet
+    self.assertEqual(1., self.run_pcm([True] * (SHARE_MIN + 1)).share)
+    own = self.run_pcm([False] * 60)
+    self.assertEqual(1., self.run_pcm([True] * 60, own=own).share)
+
+  def test_a_changing_command_is_still_followed(self):
+    # the copy ramps 0.08 a cycle and the request trails it by two cycles
+    own, copies = Ownership(), []
+    for i in range(60):
+      if len(copies) >= 2:
+        own.observe(copies[-2])
+      copies.append(-0.3 + 0.08 * min(i, 20))
+      own.cycle(copies[-1], -0.3)
+    self.assertEqual(1., own.share)
+
+
 class TestRadarShadow(unittest.TestCase):
   def run_shadow(self, frames, plan=0.5, radar_accel=-0.3, v_ego=20., shadow=None, start=0, **kw):
     """the radar's frame every other control frame, its counter counting up, as on the bus"""
@@ -135,6 +180,21 @@ class TestRadarShadow(unittest.TestCase):
     _, out = self.run_shadow(2, plan=0.5, radar_accel=-3.0, shadow=shadow, start=200)
     self.assertAlmostEqual(-3.0, crz_info_accel(out[0][1]), delta=RAW)
     self.assertTrue(shadow.radar_priority)
+
+  def test_reports_whose_command_the_pcm_follows(self):
+    shadow = RadarShadow()
+    self.assertIsNone(shadow.pcm_share)
+    for f in range(400):
+      if f % 2 == 0:
+        shadow.observe([shadow.accel + 0.001], False)  # the PCM follows the last copy
+      shadow.update(True, True, radar(-0.3, f // 2) if f % 2 == 0 else None, 0.5, 20., False)
+    self.assertEqual(1., shadow.pcm_share)
+    # at a standstill the PCM's request is rate limited: not judged
+    before = list(shadow.ownership.verdicts)
+    shadow.observe([-0.3], True)
+    self.assertEqual(before, list(shadow.ownership.verdicts))
+    shadow.update(True, False, None, 0.5, 20., False)
+    self.assertIsNone(shadow.pcm_share)
 
   def test_off_and_not_allowed_send_nothing(self):
     for kw in ({"enabled": False}, {"allowed": False}):

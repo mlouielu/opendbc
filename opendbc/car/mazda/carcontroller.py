@@ -201,12 +201,16 @@ class CarController(CarControllerBase):
     if self.radar_msg_frames % 2 == 0:
       # developer only: the acceptance probe overrides the bus-0 CRZ_INFO counter and accel while stopped, so the PCM's
       # echo in CRZ_EVENTS shows what it accepts. Bus 2 (the camera) always gets the clean monotonic frame
-      override = self.acceptance.update(self.acceptance_probe_enabled, engaged and CS.out.standstill, self.frame)
+      # the probe runs at a dead stop with the driver off the gas (holding the brake is fine). Pressing gas ends it
+      probe_allowed = engaged and CS.out.standstill and not CS.out.gasPressed
+      override = self.acceptance.update(self.acceptance_probe_enabled, probe_allowed, self.frame)
       self.acceptance_injecting = override is not None
       for bus in RADAR_BUSES:
         if bus == 0 and override is not None:
+          # force the stop hold (STOPPING on, no RESUME_UNLATCHING) so the engaged frame holds at 0 and the
+          # set-speed pull can't launch the car while the probe owns the bus
           addr, dat, _ = mazdacan.create_crz_info(self.packer, 0, override.counter, engaged, CS.main_on,
-                                                   CS.out.brakePressed, override.accel, cmd.stopping, cmd.resume_unlatching)
+                                                   CS.out.brakePressed, override.accel, True, False)
           if override.break_checksum:
             dat = dat[:7] + bytes([dat[7] ^ 0x01])
           can_sends.append((addr, dat, 0))

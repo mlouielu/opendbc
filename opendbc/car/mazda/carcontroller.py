@@ -72,6 +72,7 @@ class CarController(CarControllerBase):
     self.radar_counter = 0
     self.probe = RadarProbe()
     self.acceptance = AcceptanceProbe()
+    self.acceptance_injecting = False  # the acceptance probe owns the bus-0 CRZ_INFO this frame (for the UI)
 
   @property
   def radar_released(self) -> bool:
@@ -186,6 +187,7 @@ class CarController(CarControllerBase):
 
     if not actions.frames_on:
       self.radar_msg_frames = 0
+      self.acceptance_injecting = False
       self.acceptance.update(self.acceptance_probe_enabled, False, self.frame)  # ownership lost: cut a burst short
       # the radar drives. If asked, a copy of its frame with another counter now and then, on bus 0 for the PCM
       allowed = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
@@ -200,6 +202,7 @@ class CarController(CarControllerBase):
       # developer only: the acceptance probe overrides the bus-0 CRZ_INFO counter and accel while stopped, so the PCM's
       # echo in CRZ_EVENTS shows what it accepts. Bus 2 (the camera) always gets the clean monotonic frame
       override = self.acceptance.update(self.acceptance_probe_enabled, engaged and CS.out.standstill, self.frame)
+      self.acceptance_injecting = override is not None
       for bus in RADAR_BUSES:
         if bus == 0 and override is not None:
           addr, dat, _ = mazdacan.create_crz_info(self.packer, 0, override.counter, engaged, CS.main_on,

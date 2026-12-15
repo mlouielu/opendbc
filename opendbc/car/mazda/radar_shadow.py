@@ -38,7 +38,8 @@ differ, and nothing at a standstill, where the PCM's request is rate limited. MA
 ACCEL_REQUEST reads 0.001 off the command and its scale differs by up to 0.002 over the range.
 
 Never sent: without the radar's engaged frame and a checksum reproduced here, on a frame with a stop or unlatch bit
-(the radar's stop and go stay whole), or when the radar's command is outside what openpilot may send.
+(the radar's stop and go stay whole), or when the radar's command is outside what openpilot may send. The car
+controller also sends none while the stock system brakes for a collision (carstate stock_aeb, an assumed signal).
 """
 from collections import deque
 

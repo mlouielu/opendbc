@@ -32,6 +32,7 @@ class CarState(CarStateBase):
     self.engagement_blocked = True
     self.body_hold = False
     self.dsc_braking = False
+    self.stock_aeb = False  # the stock system brakes for a collision (assumed signal, see update)
     self.crz_events_accel_request: list[float] = []  # the PCM's ACCEL_REQUEST samples this frame: the command it acts on
     self.cam_high_beam = False
 
@@ -128,6 +129,11 @@ class CarState(CarStateBase):
     # on MAZDA_CX9, CAM_PEDESTRIAN comes from the car side (bus 0) instead of the camera
     if self.CP.carFingerprint != CAR.MAZDA_CX9:
       ret.stockFcw = cp_cam.vl["CAM_PEDESTRIAN"]["BRAKE_WARNING"] == 1
+      # ASSUMED from the name: AEB_NOT_ENGAGED drops to 0 while the stock system brakes for a collision. It read 1 in
+      # every frame of seven drives (4a to 60) and no drive with such an event has been logged, so this is unconfirmed.
+      # Kept off carState.stockAeb, whose full-screen alert would stay up if the bit means something else. Before the
+      # camera's first frame it reads 0 too: stock+OP then waits for it
+      self.stock_aeb = cp_cam.vl["CAM_PEDESTRIAN"]["AEB_NOT_ENGAGED"] == 0
 
     # cruise control button events: distance, inc, and dec
     prev_distance_button = self.distance_button

@@ -31,6 +31,7 @@ class MazdaCar:
     self.speed_kph = 0.
     self.body_hold = False
     self.camera_booting = False
+    self.stock_aeb = False  # the camera's AEB_NOT_ENGAGED drops
     self.radar_accel = -0.3  # the radar's own ACCEL_CMD while its MRCC is engaged
 
     self.sends: list[tuple[int, int, bytes, int]] = []  # (frame, addr, dat, bus)
@@ -54,7 +55,7 @@ class MazdaCar:
       p.make_can_msg("BSM", 0, {}),
       p.make_can_msg("CRZ_EVENTS", 0, {"CRZ_SPEED": 50}),
       p.make_can_msg("CAM_LKAS", 2, {}),
-      p.make_can_msg("CAM_PEDESTRIAN", 2, {}),
+      p.make_can_msg("CAM_PEDESTRIAN", 2, {"AEB_NOT_ENGAGED": not self.stock_aeb}),
     ]
     if f % 10 == 0:
       msgs.append(p.make_can_msg("CRZ_BTNS", 0, {}))
@@ -657,6 +658,23 @@ class TestRadarShadow(unittest.TestCase):
         car.step(100, accel=0.5)
       self.assertEqual(sent, len(car.sent(0x21b)), change)
       self.assertFalse(car.CI.CC.shadow.active, change)
+
+  def test_no_copy_during_stock_aeb(self):
+    car = self.shadowing_car()
+    car.step(300, accel=0.5)
+    sent = len(car.sent(0x21b))
+    self.assertGreater(sent, 0)
+    car.stock_aeb = True
+    car.step(100, accel=0.5)
+    self.assertLessEqual(len(car.sent(0x21b)) - sent, 1)  # the frame the bit arrived in
+    self.assertFalse(car.CI.CC.shadow.active)
+    quiet = len(car.sent(0x21b))
+    # over: the copies start again from the radar's own command, not from the plan
+    car.stock_aeb = False
+    car.step(4, accel=0.5)
+    resumed = car.sent(0x21b, bus=0)[quiet:]
+    self.assertGreater(len(resumed), 0)
+    self.assertLess(accel_raw(resumed[0][2]), 4096 - 200)
 
   def test_not_while_openpilot_owns_the_radar(self):
     car = MazdaCar()

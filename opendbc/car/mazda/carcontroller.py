@@ -190,9 +190,12 @@ class CarController(CarControllerBase):
       stock_drives = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
                       not CS.out.brakePressed and not CS.out.gasPressed)
       # openpilot's acceleration behind each of the radar's frames, on bus 0 for the PCM. Anything missing and no
-      # copy goes out: the radar's own next frame is taken again
+      # copy goes out: the radar's own next frame is taken again. None either while the stock system brakes for a
+      # collision (CS.stock_aeb), as the Tesla and Honda safety modes send no longitudinal command of openpilot's
+      # during stock AEB: the radar's frames are then the only ones, for as long as the event lasts
       self.shadow.observe(CS.crz_events_accel_request, CS.out.standstill)
-      shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled, stock_drives and CC.longActive,
+      shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled,
+                                  stock_drives and CC.longActive and not CS.stock_aeb,
                                   CS.stock_crz_info, CC.actuators.accel, CS.out.vEgo, CS.out.standstill)
       if shadow is not None:
         can_sends.append((CRZ_INFO_ADDR, shadow, 0))

@@ -5,113 +5,168 @@ from opendbc.car.mazda.acceptance_probe import (
   DIP_THRESH,
   GAP_ACCEL,
   GAP_FRAMES,
-  HOLD_FRAMES,
+  HOLD_COPIES,
+  TAG_STEP,
+  TEST_NAMES,
   TESTS,
   VERDICT_SAMPLES,
   AcceptanceProbe,
-  Send,
+  resume_counter,
+  tag_accel,
 )
 
 BASELINE = 0.001  # what ACCEL_REQUEST settles on under GAP_ACCEL (the first stopped drive)
 
 
-def run(probe: AcceptanceProbe, n: int, enabled: bool = True, allowed: bool = True, bus_counter: int = 0) -> list[Send | None]:
-  return [probe.update(enabled, allowed, f, bus_counter) for f in range(n)]
+def step(probe: AcceptanceProbe, bus_counter: int = 5):
+  """One control frame: (the role of the slot sent, its frames)"""
+  role = probe.slots[0][0] if probe.slots else "gap"
+  return role, probe.update(True, True, 0, bus_counter)
 
 
-def burst_len(i: int) -> int:
-  return len(TESTS[i][1]) + HOLD_FRAMES
+def segments(probe: AcceptanceProbe, n: int, bus_counter: int = 5) -> list[tuple[str, int, list, int]]:
+  """Run n tests: (name, L, the test's slots as lists of Sends, the first gap counter after it)"""
+  out, cur = [], None
+  while len(out) < n:
+    role, sends = step(probe, bus_counter)
+    if role == "tag":
+      cur = [sends[0].test, sends[0].counter, [], None]
+    elif role == "test":
+      cur[2].append(sends)
+    elif cur is not None and cur[2] and sends:
+      cur[3] = sends[0].counter
+      out.append(tuple(cur))
+      cur = None
+  return out
 
 
-def until_test(probe: AcceptanceProbe, index: int) -> list[Send]:
-  """Run the probe through the tests before `index` and the gap ahead of it; returns every frame sent"""
-  n = sum(GAP_FRAMES + burst_len(i) for i in range(index)) + GAP_FRAMES
-  return [s for s in run(probe, n) if s is not None]
+class TestSchedule(unittest.TestCase):
+  def test_the_tests(self):
+    self.assertEqual(25, len(TESTS))
+    self.assertEqual("step+1", TEST_NAMES[0])  # the positive control first
+    self.assertEqual(len(TEST_NAMES), len(set(TEST_NAMES)))
+    steps = {f"step{d:+d}" for d in range(-7, 9)}
+    self.assertTrue(steps <= set(TEST_NAMES))
 
-
-class TestAcceptanceProbe(unittest.TestCase):
-  def test_gap_continues_bus_counter(self):
-    out = run(AcceptanceProbe(), GAP_FRAMES, bus_counter=9)
-    self.assertEqual([(9 + i) % 16 for i in range(GAP_FRAMES)], [s.counter for s in out])
-    self.assertTrue(all(s.test == "gap" and s.accel == GAP_ACCEL and not s.break_checksum and not s.marked for s in out))
-
-  def test_each_burst_settles_then_holds_the_frame_under_test(self):
+  def test_gap_then_tag_then_test(self):
     probe = AcceptanceProbe()
-    sent = [s for s in run(probe, sum(GAP_FRAMES + burst_len(i) for i in range(len(TESTS)))) if s is not None]
-    for name, prefix, marked, bad in TESTS:
-      burst = [s for s in sent if s.test == name]
-      self.assertEqual(len(prefix) + HOLD_FRAMES, len(burst), name)
-      base = burst[0].counter
-      # the prefix continues the counter at the baseline
-      for s, o in zip(burst[:len(prefix)], prefix, strict=True):
-        self.assertEqual(((base + o) % 16, GAP_ACCEL, False, False), (s.counter, s.accel, s.break_checksum, s.marked))
-      # then identical copies of the frame under test, a braking dip
-      for s in burst[len(prefix):]:
-        self.assertEqual(((base + marked) % 16, DIP_ACCEL, bad, True), (s.counter, s.accel, s.break_checksum, s.marked))
+    sent = [step(probe, bus_counter=5) for _ in range(2 * GAP_FRAMES + 1)]
+    gap = [s for _, sends in sent[:2 * GAP_FRAMES] for s in sends]
+    self.assertEqual(GAP_FRAMES, len(gap))  # 50 Hz: every other control frame
+    self.assertTrue(all(sends == [] for _, sends in sent[1:2 * GAP_FRAMES:2]))
+    self.assertEqual([(5 + i) % 16 for i in range(GAP_FRAMES)], [s.counter for s in gap])  # continues bus 0
+    self.assertTrue(all(s.accel == GAP_ACCEL and s.role == "gap" for s in gap[:-1]))
+    tag = gap[-1]
+    self.assertEqual(("tag", tag_accel(0)), (tag.role, tag.accel))
+    self.assertEqual("test", sent[-1][0])  # the test starts 20 ms after the tag
 
-  def test_frame_under_test_relative_to_the_frame_before(self):
-    # what the offline scorer classifies by
-    expected = {"control": 1, "checksum": 1, "reappear": 15, "repeat": 0, "window": 14, "skip": 2}
-    for name, prefix, marked, _ in TESTS:
-      self.assertEqual(expected[name], (marked - prefix[-1]) % 16, name)
-
-  def test_no_probe_frame_asks_the_car_to_move(self):
-    sent = [s for s in run(AcceptanceProbe(), 2000) if s is not None]
-    self.assertTrue(all(s.accel <= 0. for s in sent))
-
-  def test_resumes_one_past_the_last_prefix_frame(self):
+  def test_every_test_follows_its_spec(self):
     probe = AcceptanceProbe()
-    sent = until_test(probe, 1)  # through the control burst and the gap after it
-    control = [s for s in sent if s.test == "control"]
-    after = [s for s in sent if s.test == "gap"][GAP_FRAMES:]
-    prefix = TESTS[0][1]
-    self.assertEqual((control[0].counter + prefix[-1] + 1) % 16, after[0].counter)
+    for name, last, slots, _ in segments(probe, len(TESTS)):
+      spec = dict(TESTS)[name]
+      self.assertEqual(len(spec), len(slots), name)
+      for got, want in zip(slots, spec, strict=True):
+        self.assertEqual([((last + o) % 16, a, b) for o, a, b in want], [(s.counter, s.accel, s.break_checksum) for s in got],
+                         name)
+
+  def test_tags_name_their_test(self):
+    probe = AcceptanceProbe()
+    seen = []
+    for _ in range(3 * len(TESTS) * (2 * GAP_FRAMES + 10)):
+      for s in step(probe)[1]:
+        if s.role == "tag":
+          seen.append((s.test, round(-s.accel / TAG_STEP) - 1))
+    self.assertTrue(all(TEST_NAMES[i] == name for name, i in seen))
+
+  def test_pairs(self):
+    probe = AcceptanceProbe()
+    got = {name: (last, slots) for name, last, slots, _ in segments(probe, len(TESTS))}
+    last, slots = got["same dip1st"]
+    self.assertEqual([((last + 1) % 16, DIP_ACCEL), ((last + 1) % 16, GAP_ACCEL)], [(s.counter, s.accel) for s in slots[0]])
+    self.assertTrue(all(s.counter == (last + 1) % 16 and s.accel == DIP_ACCEL for sl in slots[1:] for s in sl))  # held
+    last, slots = got["diff dip2nd 10ms"]
+    self.assertEqual([[((last + 1) % 16, GAP_ACCEL)], [((last + 2) % 16, DIP_ACCEL)]],
+                     [[(s.counter, s.accel) for s in sl] for sl in slots[:2]])
+    self.assertEqual(HOLD_COPIES - 1, sum(len(sl) for sl in slots[2:]))
+
+  def test_no_frame_asks_the_car_to_move(self):
+    probe = AcceptanceProbe()
+    for _ in range(5000):
+      for s in step(probe)[1]:
+        self.assertLessEqual(s.accel, 0.)
+        if s.role == "tag":
+          self.assertGreaterEqual(s.accel, -0.03)
+
+  def test_the_next_gap_resumes_on_a_free_counter(self):
+    probe = AcceptanceProbe()
+    for name, last, slots, resumed in segments(probe, 2 * len(TESTS)):
+      used = {s.counter for sl in slots for s in sl} | {last}
+      self.assertNotIn(resumed, used, name)
+
+  def test_each_test_meets_every_counter(self):
+    probe = AcceptanceProbe()
+    seen: dict[str, set[int]] = {}
+    for name, last, _, _ in segments(probe, 32 * len(TESTS)):
+      seen.setdefault(name, set()).add(last)
+    self.assertTrue(all(len(v) == 16 for v in seen.values()), {k: len(v) for k, v in seen.items()})
+
+  def test_resume_counter(self):
+    for last in range(16):
+      for used in ({(last + 1) % 16}, {(last + 1) % 16, (last + 2) % 16}, set()):
+        c = resume_counter(last, used)
+        self.assertNotEqual(last, c)
+        self.assertNotIn(c, used)
+
+
+class TestRunning(unittest.TestCase):
+  def test_nothing_unless_enabled_and_allowed(self):
+    probe = AcceptanceProbe()
+    self.assertTrue(all(probe.update(False, True, 0) is None for _ in range(300)))
+    self.assertTrue(all(probe.update(True, False, 0) is None for _ in range(300)))
 
   def test_cut_short_moves_on_and_reenters_on_the_bus_counter(self):
     probe = AcceptanceProbe()
-    run(probe, GAP_FRAMES + 2)  # into the control burst
+    for _ in range(2 * GAP_FRAMES + 2):  # into the first test
+      step(probe)
     self.assertTrue(probe.active)
-    self.assertIsNone(probe.update(True, False, 0, 0))
+    self.assertIsNone(probe.update(True, False, 0))
     self.assertFalse(probe.active)
-    out = run(probe, GAP_FRAMES + burst_len(1), bus_counter=5)
-    self.assertEqual(5, out[0].counter)  # continues what bus 0 was carrying
-    self.assertEqual("checksum", [s for s in out if s.test != "gap"][0].test)
-
-  def test_nothing_unless_enabled_and_allowed(self):
-    self.assertTrue(all(s is None for s in run(AcceptanceProbe(), 500, enabled=False)))
-    self.assertTrue(all(s is None for s in run(AcceptanceProbe(), 500, allowed=False)))
+    role, sends = step(probe, bus_counter=11)
+    self.assertEqual(("gap", 11), (role, sends[0].counter))  # a fresh gap, continuing bus 0
+    name, *_ = segments(probe, 1, bus_counter=11)[0]
+    self.assertEqual(TEST_NAMES[1], name)  # on to the next test
 
 
 class TestLiveDip(unittest.TestCase):
   def armed(self, index: int = 0) -> AcceptanceProbe:
-    """A probe that has just sent the first copy of test `index`'s frame under test, on a settled baseline"""
+    """A probe whose test `index` has just sent its first slot, on a settled baseline"""
     probe = AcceptanceProbe()
-    until_test(probe, index)
+    if index:
+      segments(probe, index)
     probe.observe([BASELINE])
-    for _ in range(len(TESTS[index][1]) + 1):  # the prefix, then the first copy
-      probe.update(True, True, 0)
+    while not probe.active:
+      step(probe)
     self.assertIsNotNone(probe.pending)
     return probe
 
-  def test_a_dip_is_accepted(self):
+  def test_a_dip(self):
     probe = self.armed(0)
     self.assertIsNone(probe.observe([BASELINE, BASELINE]))  # the echo's lag
     verdict = probe.observe([BASELINE - 0.08, BASELINE - 0.16])
-    self.assertTrue(verdict.accepted)
-    self.assertEqual(("control", 0), (verdict.test, verdict.test_index))
+    self.assertTrue(verdict.dipped)
+    self.assertEqual(("step+1", 0), (verdict.test, verdict.test_index))
     self.assertEqual(1, probe.verdict_count)
-    self.assertIsNone(probe.pending)
 
-  def test_flat_is_rejected_after_the_window(self):
-    probe = self.armed(3)  # repeat
+  def test_flat_after_the_window(self):
+    probe = self.armed(TEST_NAMES.index("step+0"))
     verdict = None
     for _ in range(VERDICT_SAMPLES):
       self.assertIsNone(verdict)
-      verdict = probe.observe([BASELINE - DIP_THRESH / 2])  # noise short of a dip
-    self.assertFalse(verdict.accepted)
-    self.assertEqual("repeat", verdict.test)
+      verdict = probe.observe([BASELINE - DIP_THRESH / 2])
+    self.assertFalse(verdict.dipped)
+    self.assertEqual("step+0", verdict.test)
 
-  def test_cut_short_drops_the_pending_frame(self):
+  def test_cut_short_drops_the_pending_test(self):
     probe = self.armed(0)
     probe.update(True, False, 0)
     self.assertIsNone(probe.observe([BASELINE - 0.3]))
@@ -119,10 +174,9 @@ class TestLiveDip(unittest.TestCase):
 
   def test_no_baseline_no_verdict(self):
     probe = AcceptanceProbe()
-    until_test(probe, 0)
-    for _ in range(len(TESTS[0][1]) + 1):
-      probe.update(True, True, 0)
-    self.assertIsNone(probe.pending)  # never saw ACCEL_REQUEST: nothing to compare against
+    while not probe.active:
+      step(probe)
+    self.assertIsNone(probe.pending)
 
 
 if __name__ == "__main__":

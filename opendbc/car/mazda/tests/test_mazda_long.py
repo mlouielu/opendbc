@@ -496,10 +496,11 @@ class TestRadarProbe(unittest.TestCase):
     sent = car.sent(0x21b, bus=0)
     self.assertEqual(5 + 5 + 10, len(sent))
     race, dup = sent[5:10], sent[10:]
-    self.assertEqual([500, 502, 504, 506, 508], [f for f, *_ in race])  # one per radar frame
+    base = sent[0][0]  # the first frame the probe was allowed, once the car state is valid
+    self.assertEqual([base + 500 + 2 * i for i in range(5)], [f for f, *_ in race])  # one per radar frame
     for f, _, dat, _ in race:
       self.assertEqual((f // 2 + 1) % 16, dat[6] & 0x0F)
-    self.assertEqual(list(range(608, 618)), [f for f, *_ in dup])  # every control frame, a second later
+    self.assertEqual(list(range(base + 608, base + 618)), [f for f, *_ in dup])  # every control frame, a second later
     for f, _, dat, _ in dup:
       self.assertEqual((f // 2 + 1) % 16, dat[6] & 0x0F)  # the latest radar frame's counter + 1
       self.assertEqual(3789 + 51, ((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5))

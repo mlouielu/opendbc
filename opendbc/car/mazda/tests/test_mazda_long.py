@@ -126,7 +126,7 @@ class TestMazdaLongitudinal(unittest.TestCase):
     self.assertTrue(CP.openpilotLongitudinalControl)
     self.assertTrue(CP.alphaLongitudinalAvailable)
     self.assertTrue(CP.pcmCruise)
-    self.assertTrue(CP.radarUnavailable)
+    self.assertFalse(CP.radarUnavailable)
     self.assertEqual(-1.0, CP.stopAccel)
     self.assertAlmostEqual(0.7, CP.longitudinalActuatorDelay, places=5)
     self.assertEqual(MazdaSafetyFlags.LONG, CP.safetyConfigs[0].safetyParam & MazdaSafetyFlags.LONG)
@@ -135,6 +135,7 @@ class TestMazdaLongitudinal(unittest.TestCase):
       if candidate != CAR.MAZDA_CX5_2022:
         CP = CarInterface.get_params(candidate, gen_empty_fingerprint(), [], True, False, False)
         self.assertFalse(CP.openpilotLongitudinalControl, candidate)
+        self.assertTrue(CP.radarUnavailable, candidate)
 
   def test_alpha_long_off(self):
     car = MazdaCar(alpha_long=False)
@@ -522,6 +523,73 @@ class TestRadarProbe(unittest.TestCase):
     car.speed_kph = 60.
     car.step(300)
     self.assertEqual([], car.sent(0x21b))
+
+
+class TestRadarInterface(unittest.TestCase):
+  """the stock radar's track slots as radar points, there while the radar is alive"""
+  def setUp(self):
+    self.CP = CarInterface.get_params(CAR.MAZDA_CX5_2022, gen_empty_fingerprint(), [], True, False, False)
+    self.RI = CarInterface.RadarInterface(self.CP)
+    self.packer = CANPacker("mazda_radar")
+    self.frame = 0
+
+  def step(self, n, tracks=None):
+    """n control frames, the radar's four slots every tenth. tracks: {slot: (DIST_OBJ, ANG_OBJ, RELV_OBJ)}, the rest
+    empty, or None for a silent radar. Returns the radar data published"""
+    out = []
+    for _ in range(n):
+      msgs = []
+      if tracks is not None and self.frame % 10 == 0:
+        for i in range(1, 5):
+          dist, ang, relv = tracks.get(i, (255.9375, 31.96875, -0.0625))
+          msgs.append(self.packer.make_can_msg(f"RADAR_TRACK_36{i}", 0, {"DIST_OBJ": dist, "ANG_OBJ": ang, "RELV_OBJ": relv}))
+      rd = self.RI.update([(int(self.frame * DT_CTRL * 1e9), msgs)])
+      if rd is not None:
+        out.append(rd)
+      self.frame += 1
+    return out
+
+  def test_points_at_20hz_from_the_slots_in_use(self):
+    out = self.step(100, {1: (50., 0., -2.), 3: (40., 30., 1.)})
+    self.assertEqual(20, len(out))
+    ahead, right = out[-1].points
+    self.assertAlmostEqual(50., ahead.dRel, places=3)
+    self.assertAlmostEqual(0., ahead.yRel, places=3)
+    self.assertAlmostEqual(-2., ahead.vRel, places=3)
+    self.assertAlmostEqual(34.641, right.dRel, places=2)
+    self.assertAlmostEqual(-20., right.yRel, places=2)
+    self.assertNotEqual(ahead.trackId, right.trackId)
+    self.assertEqual({ahead.trackId, right.trackId}, {p.trackId for rd in out[1:] for p in rd.points})  # ids held
+    for rd in out:
+      self.assertFalse(rd.errors.canError or rd.errors.radarFault or rd.errors.radarUnavailableTemporary)
+
+  def test_nothing_in_view(self):
+    out = self.step(100, {})
+    self.assertEqual(20, len(out))
+    self.assertTrue(all(len(rd.points) == 0 for rd in out))
+
+  def test_a_silenced_radar_is_no_points_and_no_error(self):
+    self.step(100, {1: (50., 0., -2.)})
+    out = self.step(100, None)
+    self.assertEqual(20, len(out))  # radard keeps getting its 20 Hz
+    self.assertEqual(0, len(out[-1].points))
+    self.assertFalse(out[-1].errors.canError)
+    self.assertFalse(out[-1].errors.radarUnavailableTemporary)
+    # and its tracks are back when it is
+    out = self.step(100, {1: (30., 0., 0.)})
+    self.assertEqual(1, len(out[-1].points))
+
+  def test_openpilots_own_empty_tracks_arent_read(self):
+    # what openpilot sends in the silenced radar's place comes back from the panda with another source
+    msgs = [(addr, dat, bus + 128) for addr, dat, bus in mazdacan.create_radar_msgs(0, 0)]
+    for f in range(100):
+      rd = self.RI.update([(int(f * DT_CTRL * 1e9), msgs)])
+    self.assertEqual(0, len(rd.points))
+
+  def test_without_openpilot_longitudinal_there_is_no_parser(self):
+    CP = CarInterface.get_params(CAR.MAZDA_CX5_2022, gen_empty_fingerprint(), [], False, False, False)
+    self.assertTrue(CP.radarUnavailable)
+    self.assertIsNone(CarInterface.RadarInterface(CP).rcp)
 
 
 def accel_raw(dat: bytes) -> int:

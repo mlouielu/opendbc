@@ -84,6 +84,7 @@ class CAR(Platforms):
   MAZDA_CX5_2022 = MazdaPlatformConfig(
     [MazdaCarDocs("Mazda CX-5 2022-25")],
     MAZDA_CX5.specs,
+    {Bus.pt: 'mazda_2017', Bus.radar: 'mazda_radar'},
   )
 
 

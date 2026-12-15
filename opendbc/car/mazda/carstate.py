@@ -203,6 +203,8 @@ class CarState(CarStateBase):
       pt_messages = [
         ("PEDALS", 50),
         ("ENGINE_DATA", 100),
+        # the PCM's, so it keeps coming once the radar is silenced: its ACCEL_REQUEST echoes the accel the PCM accepts
+        ("CRZ_EVENTS", 50),
         # gone once the radar is silenced, or not on every body
         ("CRZ_INFO", float('nan')),
         ("RADAR_UDS_RESPONSE", float('nan')),

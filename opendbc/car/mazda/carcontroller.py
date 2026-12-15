@@ -4,6 +4,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import LongControl
+from opendbc.car.mazda.acceptance_probe import AcceptanceProbe
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.values import CarControllerParams, Buttons
@@ -52,10 +53,13 @@ class CarController(CarControllerBase):
     # lead_distance_level: how far the lead is for the cluster, RADAR_LEAD_RELATIVE_DISTANCE 1 (farthest) to 5 (nearest),
     # None when unknown
     # radar_probe_enabled: developer only, probe the PCM's counter rule while the driver's MRCC drives (radar_probe.py)
+    # acceptance_probe_enabled: developer only, validate the PCM's counter/checksum while openpilot owns the radar and
+    #   the car is stopped, on bus 0 only (acceptance_probe.py); scored offline with mazda_acceptance_scan.py
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
     self.radar_probe_enabled = False
+    self.acceptance_probe_enabled = False
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
     self.long_control = LongControl()
@@ -67,6 +71,7 @@ class CarController(CarControllerBase):
     self.crz_info_counter = 0
     self.radar_counter = 0
     self.probe = RadarProbe()
+    self.acceptance = AcceptanceProbe()
 
   @property
   def radar_released(self) -> bool:
@@ -181,6 +186,7 @@ class CarController(CarControllerBase):
 
     if not actions.frames_on:
       self.radar_msg_frames = 0
+      self.acceptance.update(self.acceptance_probe_enabled, False, self.frame)  # ownership lost: cut a burst short
       # the radar drives. If asked, a copy of its frame with another counter now and then, on bus 0 for the PCM
       allowed = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
                  CS.out.vEgo > PROBE_MIN_SPEED and not CS.out.brakePressed and not CS.out.gasPressed)
@@ -191,9 +197,19 @@ class CarController(CarControllerBase):
 
     # in the radar's place, from the frame openpilot takes over: CRZ_INFO and CRZ_CTRL at 50 Hz, the rest at 10 Hz
     if self.radar_msg_frames % 2 == 0:
+      # developer only: the acceptance probe overrides the bus-0 CRZ_INFO counter and accel while stopped, so the PCM's
+      # echo in CRZ_EVENTS shows what it accepts. Bus 2 (the camera) always gets the clean monotonic frame
+      override = self.acceptance.update(self.acceptance_probe_enabled, engaged and CS.out.standstill, self.frame)
       for bus in RADAR_BUSES:
-        can_sends.append(mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
-                                                  CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching))
+        if bus == 0 and override is not None:
+          addr, dat, _ = mazdacan.create_crz_info(self.packer, 0, override.counter, engaged, CS.main_on,
+                                                   CS.out.brakePressed, override.accel, cmd.stopping, cmd.resume_unlatching)
+          if override.break_checksum:
+            dat = dat[:7] + bytes([dat[7] ^ 0x01])
+          can_sends.append((addr, dat, 0))
+        else:
+          can_sends.append(mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
+                                                    CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching))
         can_sends.append(mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
                                                   CC.hudControl.leadDistanceBars, self.lead_distance, CS.cam_high_beam,
                                                   steer_required))

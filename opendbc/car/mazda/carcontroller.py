@@ -6,6 +6,7 @@ from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import LongControl
 from opendbc.car.mazda.acceptance_probe import AcceptanceProbe
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
+from opendbc.car.mazda.radar_shadow import RadarShadow
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.values import CarControllerParams, Buttons
 
@@ -53,12 +54,15 @@ class CarController(CarControllerBase):
     # lead_distance_level: how far the lead is for the cluster, RADAR_LEAD_RELATIVE_DISTANCE 1 (farthest) to 5 (nearest),
     # None when unknown
     # radar_probe_enabled: developer only, probe the PCM's counter rule while the driver's MRCC drives (radar_probe.py)
+    # radar_shadow_enabled: openpilot's acceleration while the radar stays alive and the driver's MRCC is engaged, as a
+    #   copy behind each of the radar's CRZ_INFO frames (radar_shadow.py). The probe, when on, has the bus instead
     # acceptance_probe_enabled: developer only, validate the PCM's counter/checksum while openpilot owns the radar and
     #   the car is stopped, on bus 0 only (acceptance_probe.py); scored offline with mazda_acceptance_scan.py
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
     self.radar_probe_enabled = False
+    self.radar_shadow_enabled = False
     self.acceptance_probe_enabled = False
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
@@ -72,6 +76,7 @@ class CarController(CarControllerBase):
     self.bus0_counter = 0      # bus 0 (the PCM), continued across the acceptance probe
     self.radar_counter = 0
     self.probe = RadarProbe()
+    self.shadow = RadarShadow()
     self.acceptance = AcceptanceProbe()
     self.acceptance_injecting = False  # the acceptance probe owns the bus-0 CRZ_INFO this frame (for the UI)
 
@@ -190,13 +195,25 @@ class CarController(CarControllerBase):
       self.radar_msg_frames = 0
       self.acceptance_injecting = False
       self.acceptance.update(self.acceptance_probe_enabled, False, self.frame)  # ownership lost: cut a burst short
-      # the radar drives. If asked, a copy of its frame with another counter now and then, on bus 0 for the PCM
-      allowed = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
-                 CS.out.vEgo > PROBE_MIN_SPEED and not CS.out.brakePressed and not CS.out.gasPressed)
+      # the radar drives, with its own MRCC engaged and no pedal pressed
+      stock_drives = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
+                      not CS.out.brakePressed and not CS.out.gasPressed)
+      # openpilot's acceleration behind each of the radar's frames, on bus 0 for the PCM. Anything missing and no
+      # copy goes out: the radar's own next frame is taken again
+      shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled, stock_drives and CC.longActive,
+                                  CS.stock_crz_info, CC.actuators.accel, CS.out.vEgo, CS.out.standstill)
+      if shadow is not None:
+        can_sends.append((CRZ_INFO_ADDR, shadow, 0))
+      if self.shadow.active:
+        self.accel = self.shadow.accel
+      # developer only: if asked, a copy of its frame with another counter now and then
+      allowed = stock_drives and CS.out.vEgo > PROBE_MIN_SPEED
       probe = self.probe.update(self.radar_probe_enabled, allowed, CS.stock_crz_info, self.frame)
       if probe is not None:
         can_sends.append((CRZ_INFO_ADDR, probe, 0))
       return can_sends
+
+    self.shadow.stop()  # openpilot sends the radar's msgs itself: nothing to copy
 
     # developer only: while it runs, the acceptance probe (acceptance_probe.py) owns bus 0's CRZ_INFO every control frame,
     # 0, 1 or 2 frames at a time, and judges each test live from the PCM's ACCEL_REQUEST for the onroad light. Only at a

@@ -524,5 +524,83 @@ class TestRadarProbe(unittest.TestCase):
     self.assertEqual([], car.sent(0x21b))
 
 
+def accel_raw(dat: bytes) -> int:
+  return ((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5)
+
+
+class TestRadarShadow(unittest.TestCase):
+  """radar_shadow.py on the car: the radar stays alive with the driver's MRCC engaged, and openpilot's acceleration goes
+  out as a copy behind each of its frames"""
+  def shadowing_car(self, speed_kph=60.):
+    car = MazdaCar()
+    car.acc_active = True
+    car.speed_kph = speed_kph
+    car.CI.CC.radar_shadow_enabled = True
+    car.CI.CC.radar_release_requested = True  # as card sets it until a held distance+: the radar keeps the bus
+    return car
+
+  def test_a_copy_behind_each_radar_frame_with_openpilots_accel(self):
+    car = self.shadowing_car()
+    car.step(400, accel=0.5)
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))  # never silenced
+    copies = car.sent(0x21b, bus=0)
+    self.assertGreater(len(copies), 150)
+    self.assertEqual([], car.sent(0x21b, bus=2))
+    self.assertEqual([], car.sent(0x21c))  # CRZ_CTRL and the tracks stay the radar's
+    for (f, _, dat, _), (g, *_) in zip(copies, copies[1:], strict=False):
+      self.assertEqual(0, f % 2)  # the frame the radar's frame came in
+      self.assertEqual(2, g - f)
+      self.assertEqual((f // 2 + 1) % 16, dat[6] & 0x0F)
+      self.assertTrue(dat[4] & 0x02)  # ACC_ACTIVE
+      self.assertEqual(mazdacan.crz_info_inverted_sum(dat), dat[7])
+    # from the radar's -0.3 up to the plan, and reported as what openpilot sends
+    self.assertLess(accel_raw(copies[0][2]), 4096 - 200)
+    self.assertAlmostEqual(4096 + 512, accel_raw(copies[-1][2]), delta=1)
+    self.assertAlmostEqual(0.5, car.actuators.accel, delta=0.002)
+
+  def test_the_radars_hard_brake_wins(self):
+    car = self.shadowing_car()
+    car.step(400, accel=0.5)
+    car.radar_accel = -3.0
+    car.step(4, accel=0.5)
+    self.assertAlmostEqual(4096 - 3072, accel_raw(car.sent(0x21b, bus=0)[-1][2]), delta=1)
+
+  def test_pedals_and_disengaging_leave_the_radar_alone(self):
+    for change in ("gas", "brake", "disable", "cancel_mrcc"):
+      car = self.shadowing_car()
+      car.step(300, accel=0.5)
+      sent = len(car.sent(0x21b))
+      self.assertGreater(sent, 0, change)
+      if change == "disable":
+        car.step(100, accel=0.5, enabled=False)
+      else:
+        if change == "gas":
+          car.gas = True
+        elif change == "brake":
+          car.brake = True
+        else:
+          car.acc_active = False
+        car.step(100, accel=0.5)
+      self.assertEqual(sent, len(car.sent(0x21b)), change)
+      self.assertFalse(car.CI.CC.shadow.active, change)
+
+  def test_not_while_openpilot_owns_the_radar(self):
+    car = MazdaCar()
+    car.CI.CC.radar_shadow_enabled = True
+    for _ in range(400):
+      car.step()
+      if car.radar.owned:
+        break
+    self.assertTrue(car.radar.owned)
+    self.assertFalse(car.CI.CC.shadow.active)
+
+  def test_off_by_default(self):
+    car = MazdaCar()
+    car.acc_active = True
+    car.speed_kph = 60.
+    car.step(300, accel=0.5)
+    self.assertEqual([], car.sent(0x21b))
+
+
 if __name__ == "__main__":
   unittest.main()

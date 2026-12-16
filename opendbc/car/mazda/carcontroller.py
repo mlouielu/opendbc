@@ -3,6 +3,7 @@ from opendbc.car import DT_CTRL, Bus, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
+from opendbc.car.mazda.aeb_replay import REPLAY_MAX_SPEED, AebReplay
 from opendbc.car.mazda.longcontrol import LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
 from opendbc.car.mazda.radar_shadow import RadarShadow
@@ -55,11 +56,14 @@ class CarController(CarControllerBase):
     # radar_probe_enabled: developer only, probe the PCM's counter rule while the driver's MRCC drives (radar_probe.py)
     # radar_shadow_enabled: openpilot's acceleration while the radar stays alive and the driver's MRCC is engaged, as a
     #   copy behind each of the radar's CRZ_INFO frames (radar_shadow.py). The probe, when on, has the bus instead
+    # aeb_replay_enabled: developer only, a CANCEL press replays the radar's candidate AEB pulse while openpilot owns
+    #   its msgs and nothing is engaged (aeb_replay.py)
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
     self.radar_probe_enabled = False
     self.radar_shadow_enabled = False
+    self.aeb_replay_enabled = False
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
     self.long_control = LongControl()
@@ -72,6 +76,7 @@ class CarController(CarControllerBase):
     self.radar_counter = 0
     self.probe = RadarProbe()
     self.shadow = RadarShadow()
+    self.aeb_replay = AebReplay()
 
   @property
   def radar_released(self) -> bool:
@@ -184,6 +189,11 @@ class CarController(CarControllerBase):
     else:
       self.lead_distance = min(max(self.lead_distance_level, 1), 5)
 
+    # developer only: never in stock+OP, only with the radar silenced and openpilot sending its standby frames
+    replay_allowed = (actions.frames_on and not CC.enabled and not CS.out.cruiseState.enabled and
+                      CS.out.vEgo <= REPLAY_MAX_SPEED and not CS.out.gasPressed)
+    self.aeb_replay.update(self.aeb_replay_enabled, replay_allowed, CS.cancel_button)
+
     if not actions.frames_on:
       self.radar_msg_frames = 0
       # the radar drives, with its own MRCC engaged and no pedal pressed
@@ -214,12 +224,15 @@ class CarController(CarControllerBase):
     # in the radar's place, from the frame openpilot takes over: CRZ_INFO and CRZ_CTRL at 50 Hz, the rest at 10 Hz
     if self.radar_msg_frames % 2 == 0:
       for bus in RADAR_BUSES:
-        can_sends.append(mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
-                                                  CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching))
-        can_sends.append(mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
-                                                  CC.hudControl.leadDistanceBars, self.lead_distance, CS.cam_high_beam,
-                                                  steer_required))
+        addr, dat, _ = mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
+                                                CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching)
+        can_sends.append((addr, self.aeb_replay.crz_info(dat), bus))
+        addr, dat, _ = mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
+                                                CC.hudControl.leadDistanceBars, self.lead_distance, CS.cam_high_beam,
+                                                steer_required)
+        can_sends.append((addr, self.aeb_replay.crz_ctrl(dat), bus))
       self.crz_info_counter = (self.crz_info_counter + 1) % 16
+      self.aeb_replay.next_cycle()
     if self.radar_msg_frames % 10 == 0:
       for bus in RADAR_BUSES:
         can_sends.extend(mazdacan.create_radar_msgs(bus, self.radar_counter))

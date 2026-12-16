@@ -24,6 +24,7 @@ class CarState(CarStateBase):
     self.distance_button = 0
     self.accel_button = 0
     self.decel_button = 0
+    self.cancel_button = False  # CAN_OFF with its inverted copy
 
     # openpilot longitudinal: who owns the radar's msgs, observed here and stepped by the car controller
     self.radar: RadarTakeover | None = RadarTakeover() if CP.openpilotLongitudinalControl else None
@@ -122,6 +123,7 @@ class CarState(CarStateBase):
     self.acc_active_last = ret.cruiseState.enabled
 
     self.crz_btns_counter = cp.vl["CRZ_BTNS"]["COUNTER"]
+    self.cancel_button = cp.vl["CRZ_BTNS"]["CAN_OFF"] == 1 and cp.vl["CRZ_BTNS"]["CAN_OFF_INV"] == 0
 
     # camera signals
     self.cam_lkas = cp_cam.vl["CAM_LKAS"]

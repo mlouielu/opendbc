@@ -196,7 +196,7 @@ class CarController(CarControllerBase):
       self.shadow.observe(CS.crz_events_accel_request, CS.out.standstill)
       shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled,
                                   stock_drives and CC.longActive and not CS.stock_aeb,
-                                  CS.stock_crz_info, CC.actuators.accel, CS.out.vEgo, CS.out.standstill)
+                                  CS.stock_crz_info, CC.actuators.accel, CS.out.vEgo, CS.out.standstill, CS.body_hold)
       if shadow is not None:
         can_sends.append((CRZ_INFO_ADDR, shadow, 0))
       if self.shadow.active:

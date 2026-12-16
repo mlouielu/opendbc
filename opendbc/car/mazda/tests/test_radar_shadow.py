@@ -1,6 +1,6 @@
 import unittest
 
-from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, JERK_UP
+from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, BODY_HOLD_ACCEL, JERK_UP, PULSE_ACCEL_MAX, PULSE_FRAMES
 from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
 from opendbc.car.mazda.radar_probe import crz_info_probe
 from opendbc.car.mazda.radar_shadow import (BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, MATCH_TOL, RADAR_FRAME_DT, SHARE_MIN,
@@ -82,11 +82,18 @@ class TestArbiter(unittest.TestCase):
       last = accel
     self.assertAlmostEqual(0.5, last)
 
-  def test_at_a_standstill_only_the_radar_launches(self):
+  def test_at_a_standstill_the_radars_braking_holds(self):
     arb = Arbiter()
     arb.reset(-0.5)
-    self.assertAlmostEqual(-0.5, self.settle(arb, -0.5, 1.0, standstill=True))  # openpilot can't go before the radar
+    self.assertAlmostEqual(-0.5, self.settle(arb, -0.5, 1.0, standstill=True))  # openpilot can't go against it
     self.assertAlmostEqual(-1.0, self.settle(arb, 0.8, -1.0, standstill=True))  # but it can hold the stop
+    self.assertAlmostEqual(-RAW, self.settle(arb, -2 * RAW, 1.0, standstill=True) + RAW)  # one bit under the relaxed command
+
+  def test_at_a_standstill_the_radars_relaxed_command_lets_openpilot_launch(self):
+    arb = Arbiter()
+    arb.reset(BODY_HOLD_ACCEL)
+    self.assertAlmostEqual(1.0, self.settle(arb, BODY_HOLD_ACCEL, 1.0, standstill=True))  # the body holds, the radar waits
+    self.assertAlmostEqual(-1.0, self.settle(arb, BODY_HOLD_ACCEL, -1.0, standstill=True))
 
   def test_bounded(self):
     arb = Arbiter()
@@ -146,7 +153,8 @@ class TestRadarShadow(unittest.TestCase):
     shadow, out = shadow or RadarShadow(), []
     for f in range(start, start + frames):
       stock = radar(radar_accel, f // 2) if f % 2 == 0 else None
-      dat = shadow.update(kw.get("enabled", True), kw.get("allowed", True), stock, plan, v_ego, kw.get("standstill", False))
+      dat = shadow.update(kw.get("enabled", True), kw.get("allowed", True), stock, plan, v_ego, kw.get("standstill", False),
+                          kw.get("body_hold", False))
       if dat is not None:
         out.append((f, dat))
     return shadow, out
@@ -227,6 +235,50 @@ class TestRadarShadow(unittest.TestCase):
   def test_standstill_takes_the_lower(self):
     _, out = self.run_shadow(200, plan=1.0, radar_accel=-0.5, v_ego=0., standstill=True)
     self.assertAlmostEqual(-0.5, crz_info_accel(out[-1][1]), delta=RAW)
+
+  def test_launches_from_a_body_held_stop_with_one_pulse(self):
+    # drive 61 at 204 to 216 s: the body holds, the radar's command is its relaxed raw -1 and it waits for the driver
+    held = dict(radar_accel=BODY_HOLD_ACCEL, v_ego=0., standstill=True, body_hold=True)
+    shadow, out = self.run_shadow(400, plan=-1.0, **held)
+    self.assertTrue(all(crz_info_accel(d) <= 0 and not d[6] & 0x40 for _, d in out))  # holding: no pulse, nothing positive
+    # the lead pulls away and the plan asks to go
+    _, out = self.run_shadow(60, plan=0.8, shadow=shadow, start=400, **held)
+    pulse = [f for f, d in out if d[6] & 0x40]
+    self.assertEqual(PULSE_FRAMES // 2, len(pulse))  # every copy of the pulse's 0.18 s
+    self.assertLess(pulse[0] - 400, 20)  # within 0.2 s of the plan asking
+    for _, d in out:
+      self.assertFalse(crz_info_stop_bits(d) and not d[6] & 0x40)  # never a stop bit
+      self.assertEqual(crz_info_inverted_sum(d), d[7])
+      if d[6] & 0x40:
+        self.assertLessEqual(crz_info_accel(d), PULSE_ACCEL_MAX + RAW)
+    # the body lets go and the car is still stopped: the command climbs to get it rolling
+    _, out = self.run_shadow(200, plan=0.8, shadow=shadow, start=460, radar_accel=BODY_HOLD_ACCEL, v_ego=0., standstill=True)
+    self.assertGreater(crz_info_accel(out[-1][1]), 0.7)
+    self.assertFalse(any(d[6] & 0x40 for _, d in out))  # one pulse
+
+  def test_a_passing_positive_plan_doesnt_launch(self):
+    held = dict(radar_accel=BODY_HOLD_ACCEL, v_ego=0., standstill=True, body_hold=True)
+    shadow, _ = self.run_shadow(400, plan=-1.0, **held)
+    _, out = self.run_shadow(10, plan=0.2, shadow=shadow, start=400, **held)  # under 0.2 s of it
+    _, more = self.run_shadow(100, plan=-1.0, shadow=shadow, start=410, **held)
+    self.assertFalse(any(d[6] & 0x40 or crz_info_accel(d) > 0 for _, d in out + more))
+
+  def test_no_launch_against_the_radars_braking(self):
+    held = dict(radar_accel=-0.5, v_ego=0., standstill=True, body_hold=True)
+    shadow, _ = self.run_shadow(400, plan=-1.0, **held)
+    _, out = self.run_shadow(300, plan=0.8, shadow=shadow, start=400, **held)
+    self.assertLessEqual(max(crz_info_accel(d) for _, d in out), -0.5 + RAW)
+
+  def test_launches_from_a_stop_the_body_never_held(self):
+    # no lead: the radar wants to go, openpilot held the stop with its command alone
+    stopped = dict(radar_accel=1.5, v_ego=0., standstill=True)
+    shadow, out = self.run_shadow(200, plan=-1.0, **stopped)
+    self.assertAlmostEqual(-1.0, crz_info_accel(out[-1][1]), delta=RAW)
+    _, out = self.run_shadow(300, plan=0.8, shadow=shadow, start=200, **stopped)
+    self.assertFalse(any(d[6] & 0x40 for _, d in out))  # nothing to unlatch
+    self.assertGreater(crz_info_accel(out[-1][1]), 0.7)
+    accels = [crz_info_accel(d) for _, d in out]
+    self.assertLessEqual(max(b - a for a, b in zip(accels, accels[1:], strict=False)), STEP + RAW)  # no step up
 
   def test_the_plan_is_shaped_like_an_owned_command(self):
     # at highway speed the positive command is capped as when openpilot owns the radar (longcontrol's ceiling)

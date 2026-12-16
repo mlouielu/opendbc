@@ -18,8 +18,17 @@ What goes in the copy:
   Systems with Input and Output Constraints (2003): of two controllers on one actuator the more conservative command
   wins while the constraint is active. Here the constraint is the radar braking hard: then the copy carries
   min(radar, openpilot), so it never asks for less braking than the radar's frame did. The same low select applies
-  at a standstill, so openpilot can hold a stop but only the radar launches from one. A collision-mitigation request
+  at a standstill while the radar brakes at all (under BODY_HOLD_ACCEL, its relaxed command once the body holds the
+  car), so openpilot can hold a stop but doesn't launch against the radar's braking. A collision-mitigation request
   having priority over ACC is ISO 22839 and UN R152.
+- Launching, as the radar does it. Stopped, the body takes the hold after about 4.5 s, the radar drops its stop bits
+  and relaxes its command to raw -1, and then waits for the driver: it launches on the gas or RES only, with a
+  RESUME_UNLATCHING pulse (drives 61 and 62: 0.12 to 0.18 s of it at 215.6, 418.9 and 391.9 s). With the low select
+  on that relaxed command openpilot's plan could not launch either (drive 61 at 214 and 711 s: the lead pulled away,
+  the plan asked +0.4 to +0.85, the copy stayed at 0 until the gas). So the copy runs the owned command's stop and go
+  (longcontrol.py) from a standstill: the plan must ask to go for LAUNCH_INTENT_COUNT, a body-held stop is released
+  by one pulse, and the command ramps up from the hold. The radar's frames with stop bits are still never copied:
+  while it holds a stop itself, it alone launches.
 - Hysteresis on that switch, Liberzon, Switching in Systems and Control (2003): priority is taken below
   BRAKE_PRIORITY_ON and given back above BRAKE_PRIORITY_OFF, so a radar command sitting at the threshold doesn't chatter.
 - Bumpless transfer, Hanus, Kinnaert & Henrotte, Automatica 23(6), 1987: the command starts from the radar's own on
@@ -43,7 +52,8 @@ controller also sends none while the stock system brakes for a collision (carsta
 """
 from collections import deque
 
-from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, JERK_UP, LongControl
+from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, BODY_HOLD_ACCEL, JERK_UP, LongControl
+from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
 from opendbc.car.mazda.radar_probe import crz_info_probe
 
 RADAR_FRAME_DT = 0.02        # s, CRZ_INFO is 50 Hz
@@ -66,6 +76,14 @@ def crz_info_stop_bits(dat: bytes) -> bool:
   return bool(dat[5] & 0x04 or dat[6] & 0x50)
 
 
+def crz_info_unlatch(dat: bytes) -> bytes:
+  """The frame with RESUME_UNLATCHING (bit 54) set"""
+  dat = bytearray(dat)
+  dat[6] |= 0x40
+  dat[7] = crz_info_inverted_sum(dat)
+  return bytes(dat)
+
+
 class Arbiter:
   """Which acceleration goes in the copy, one call per radar frame. No CAN in here: the race simulation runs it too"""
   def __init__(self):
@@ -81,7 +99,9 @@ class Arbiter:
       self.radar_priority = True
     elif radar_accel > BRAKE_PRIORITY_OFF:
       self.radar_priority = False
-    target = min(radar_accel, plan) if (self.radar_priority or standstill) else plan
+    # stopped, any braking of the radar's holds: its relaxed command while the body holds the car isn't braking
+    radar_holds = standstill and radar_accel < BODY_HOLD_ACCEL - 1e-6
+    target = min(radar_accel, plan) if (self.radar_priority or radar_holds) else plan
     target = min(max(target, ACCEL_MIN), ACCEL_MAX)
     self.accel = min(target, self.accel + JERK_UP * RADAR_FRAME_DT)
     return self.accel
@@ -121,8 +141,9 @@ class RadarShadow:
     self.active = False  # a copy went out behind the latest radar frame
     self.arbiter = Arbiter()
     self.ownership = Ownership()
-    self.shaper = LongControl()  # the plan shaped as when openpilot owns the radar, without its stop logic
+    self.shaper = LongControl()  # the plan shaped as when openpilot owns the radar; of its stop logic, the launch only
     self.plan = 0.
+    self.unlatch = False  # the launch's RESUME_UNLATCHING pulse is playing
     self.radar_accel = 0.
     self.sent = 0
 
@@ -140,6 +161,7 @@ class RadarShadow:
 
   def stop(self) -> None:
     self.active = False
+    self.unlatch = False
     self.ownership.reset()
 
   def observe(self, accel_requests: list[float], standstill: bool) -> None:
@@ -148,18 +170,23 @@ class RadarShadow:
       for a in accel_requests:
         self.ownership.observe(a)
 
-  def _shape(self, plan: float, v_ego: float) -> float:
-    return self.shaper.update(True, True, plan, False, False, False, False, v_ego).accel
+  def _shape(self, plan: float, v_ego: float, standstill: bool, body_hold: bool) -> float:
+    # never its stop bits: the car is held by the command alone until the body takes the hold, and a frame of the
+    # radar's with them isn't copied at all
+    cmd = self.shaper.update(True, True, plan, False, standstill, False, body_hold, v_ego)
+    self.unlatch = cmd.resume_unlatching
+    return cmd.accel
 
   def update(self, enabled: bool, allowed: bool, stock_frame: bytes | None, plan: float, v_ego: float,
-             standstill: bool) -> bytes | None:
+             standstill: bool, body_hold: bool = False) -> bytes | None:
     """One control frame. stock_frame: the radar's CRZ_INFO received this frame, None when none came. plan: the
-    acceleration openpilot asks for. Returns the copy to send on bus 0 now, or None"""
+    acceleration openpilot asks for. body_hold: EPB or Auto Hold holds the car. Returns the copy to send on bus 0
+    now, or None"""
     if not (enabled and allowed):
       self.stop()
       return None
     if self.active:
-      self.plan = self._shape(plan, v_ego)
+      self.plan = self._shape(plan, v_ego, standstill, body_hold)
     if stock_frame is None:
       return None
 
@@ -172,7 +199,7 @@ class RadarShadow:
       self.shaper.reset()
       self.shaper.last_accel = radar_accel
       self.arbiter.reset(radar_accel)
-      self.plan = self._shape(plan, v_ego)
+      self.plan = self._shape(plan, v_ego, standstill, body_hold)
 
     last = self.arbiter.accel
     accel = self.arbiter.update(radar_accel, self.plan, standstill)
@@ -181,6 +208,8 @@ class RadarShadow:
       self.arbiter.accel = last
       self.stop()
       return None
+    if self.unlatch:
+      dat = crz_info_unlatch(dat)
     self.arbiter.accel = crz_info_accel(dat)  # as sent, to the bit
     self.ownership.cycle(self.arbiter.accel, radar_accel)
     self.active = True

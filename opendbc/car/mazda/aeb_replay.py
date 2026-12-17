@@ -108,6 +108,76 @@ def aeb_radar_msgs(msgs: list, row: int, counter: int) -> list:
   return out
 
 
+# CRZ_CTRL byte 5 and code (byte 6's low three bits), as the radar sends them, and how long it held each (the median
+# run). From mazda_aeb/crz_ctrl_scan.py over 3,093 commaCarSegments logs (51.5 h) and the 2022 CX-5's own drives;
+# 0x04 and 0x01 with code 0, once each at a log's start, left out. What each went with is what the logs show, not a
+# documented meaning
+CRZ_CTRL_COMBOS = (
+  (0x38, 0, 5.0, "after cancel"),      # 411 runs: the 5 s after cruise ends
+  (0x00, 1, 5.0, "5 s, cruise on"),    # 263: mostly with cruise on
+  (0x00, 6, 5.0, "standstill hold"),   # 126: stopped behind a lead, cruise holding (7.5 s median, 5 s here)
+  (0x38, 1, 3.0, "both 5 s ones"),     # 13
+  (0x18, 7, 0.4, "collision warning"),  # 7: a closing target, cruise on or off; the logged AEB event's
+  (0x20, 2, 0.2, "cruise braking"),    # 3: cruise on, braking for a lead
+  (0x38, 6, 0.35, "hold, cancelled"),  # 3: stopped close behind a lead, cruise just ended
+  (0x58, 6, 0.6, "launch (CX-5)"),     # the 2022 CX-5's two green-light launches, never in the fleet
+)
+CRZ_CTRL_BYTE5_MASK = 0x78  # bits 3 to 6, all byte 5 bits seen to change
+CRZ_CTRL_CODE_MASK = 0x07
+
+
+def combo_crz_ctrl(dat: bytes, byte5: int, code: int) -> bytes:
+  """openpilot's CRZ_CTRL with byte 5's bits 3 to 6 and the code set to a combination"""
+  out = bytearray(dat)
+  out[5] = (out[5] & ~CRZ_CTRL_BYTE5_MASK & 0xFF) | byte5
+  out[6] = (out[6] & ~CRZ_CTRL_CODE_MASK & 0xFF) | code
+  return bytes(out)
+
+
+class CrzCtrlReplay:
+  """Developer only: one of CRZ_CTRL_COMBOS on openpilot's CRZ_CTRL for as long as the radar held it, asked for by a
+  request (sequence, index) that changes with each press. Only CRZ_CTRL: CRZ_INFO is untouched. The first request
+  seen is taken as already done, so one left from before doesn't play"""
+  def __init__(self):
+    self.combo: tuple[int, int] | None = None  # (byte 5, code) going out
+    self.cycles_left = 0
+    self.last_seq: int | None = None
+    self.played = 0
+
+  @property
+  def active(self) -> bool:
+    return self.combo is not None
+
+  def update(self, request: tuple[int, int] | None, allowed: bool) -> None:
+    """Every control frame. allowed: as the AEB replay, and that replay not under way"""
+    if not allowed:
+      self.combo = None
+    if request is None:
+      return
+    seq, index = request
+    if self.last_seq is None:
+      self.last_seq = seq
+      return
+    if seq == self.last_seq:
+      return
+    self.last_seq = seq
+    if allowed and not self.active and 0 <= index < len(CRZ_CTRL_COMBOS):
+      byte5, code, seconds, _ = CRZ_CTRL_COMBOS[index]
+      self.combo = (byte5, code)
+      self.cycles_left = max(round(seconds * 50), 1)  # CRZ cycles, 50 Hz
+      self.played += 1
+
+  def crz_ctrl(self, dat: bytes) -> bytes:
+    return dat if self.combo is None else combo_crz_ctrl(dat, *self.combo)
+
+  def next_cycle(self) -> None:
+    """After each CRZ cycle sent"""
+    if self.combo is not None:
+      self.cycles_left -= 1
+      if self.cycles_left <= 0:
+        self.combo = None
+
+
 class AebReplay:
   def __init__(self):
     self.cycle: int | None = None  # CRZ cycle of the pulse under way

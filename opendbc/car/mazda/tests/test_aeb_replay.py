@@ -1,7 +1,8 @@
 import unittest
 
 from opendbc.car.mazda.aeb_replay import (AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS, AEB_TRACK_ONSET, AEB_TRACKS,
-                                          REPLAY_COOLDOWN_FRAMES, AebReplay, aeb_crz_ctrl, aeb_crz_info)
+                                          CRZ_CTRL_COMBOS, REPLAY_COOLDOWN_FRAMES, AebReplay, CrzCtrlReplay,
+                                          aeb_crz_ctrl, aeb_crz_info, combo_crz_ctrl)
 from opendbc.car.mazda.mazdacan import create_radar_msgs, crz_info_inverted_sum
 
 # the logged event's frames (mazda_aeb/results/incident_frames.csv): its first AEB frame has counter 15
@@ -126,6 +127,66 @@ class TestAebReplay(unittest.TestCase):
     self.assertEqual(1, replay.started)
     self.run_replay(replay, 20, cancel=lambda f: f == 15)
     self.assertEqual(2, replay.started)
+
+
+class TestCrzCtrlReplay(unittest.TestCase):
+  def run_combo(self, replay, frames, request=None, allowed=True):
+    """frames control frames, a CRZ cycle every other one. Returns the CRZ_CTRL sent per cycle"""
+    out = []
+    for f in range(frames):
+      replay.update(request(f) if request else None, allowed)
+      if f % 2 == 0:
+        out.append(replay.crz_ctrl(CRZ_CTRL_STANDBY))
+        replay.next_cycle()
+    return out
+
+  def test_the_logged_collision_warning(self):
+    self.assertEqual(CRZ_CTRL_AEB, combo_crz_ctrl(CRZ_CTRL_STANDBY, 0x18, 7))
+
+  def test_combos(self):
+    for byte5, code, seconds, name in CRZ_CTRL_COMBOS:
+      dat = combo_crz_ctrl(CRZ_CTRL_STANDBY, byte5, code)
+      self.assertEqual((byte5, code), (dat[5] & 0x78, dat[6] & 0x07), name)
+      self.assertEqual((CRZ_CTRL_STANDBY[5] & 0x87, CRZ_CTRL_STANDBY[6] & 0xF8), (dat[5] & 0x87, dat[6] & 0xF8))
+      self.assertEqual(CRZ_CTRL_STANDBY[:5] + CRZ_CTRL_STANDBY[7:], dat[:5] + dat[7:])
+      self.assertTrue(0.2 <= seconds <= 5.0)
+    self.assertNotIn((0x04, 0), [(b, c) for b, c, _, _ in CRZ_CTRL_COMBOS])
+    self.assertNotIn((0x01, 0), [(b, c) for b, c, _, _ in CRZ_CTRL_COMBOS])
+
+  def test_plays_each_press_for_its_length(self):
+    for index, (byte5, code, seconds, _) in enumerate(CRZ_CTRL_COMBOS):
+      replay = CrzCtrlReplay()
+      out = self.run_combo(replay, 800, request=lambda f, i=index: (1 if f >= 10 else 0, i))
+      played = [i for i, d in enumerate(out) if (d[5] & 0x78, d[6] & 0x07) == (byte5, code)]
+      self.assertEqual(round(seconds * 50), len(played), index)
+      self.assertEqual(list(range(played[0], played[0] + len(played))), played)
+      self.assertEqual(1, replay.played)
+      self.assertFalse(replay.active)
+
+  def test_a_request_from_before_doesnt_play(self):
+    replay = CrzCtrlReplay()
+    out = self.run_combo(replay, 100, request=lambda f: (7, 4))
+    self.assertEqual(0, replay.played)
+    self.assertTrue(all(d == CRZ_CTRL_STANDBY for d in out))
+
+  def test_nothing_unless_allowed(self):
+    replay = CrzCtrlReplay()
+    out = self.run_combo(replay, 100, request=lambda f: (1 if f >= 10 else 0, 0), allowed=False)
+    self.assertEqual(0, replay.played)
+    self.assertTrue(all(d == CRZ_CTRL_STANDBY for d in out))
+
+  def test_stops_at_once_when_no_longer_allowed(self):
+    replay = CrzCtrlReplay()
+    self.run_combo(replay, 20, request=lambda f: (1 if f >= 2 else 0, 0))
+    self.assertTrue(replay.active)
+    replay.update((1, 0), False)
+    self.assertFalse(replay.active)
+    self.assertEqual(CRZ_CTRL_STANDBY, replay.crz_ctrl(CRZ_CTRL_STANDBY))
+
+  def test_a_press_while_playing_is_dropped(self):
+    replay = CrzCtrlReplay()
+    self.run_combo(replay, 600, request=lambda f: (0 if f < 2 else 1 if f < 50 else 2, 0))  # second press mid-play
+    self.assertEqual(1, replay.played)
 
 
 if __name__ == "__main__":

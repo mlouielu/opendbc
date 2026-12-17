@@ -15,7 +15,12 @@ It only runs while openpilot owns the radar's msgs (the radar is silenced), with
 in the logged event. Each such frame is openpilot's standby frame with those bits laid over it, its own counter
 and the checksum recomputed. Nothing else is touched, so the bits of the main switch stay as openpilot reads them.
 
-Route 72 replayed only those bits: the cluster warned, the car never braked. So the radar's other msgs go along too:
+In route 72 the panda's safety mode rejected every one of these CRZ_INFO frames (their echoes came back from source
+0xC0 + bus): it read ACCEL_CMD's no-command raw 8190 as +4.0 m/s^2. Only CRZ_CTRL's code 7 got out, and the cluster
+warned from that. The safety mode now lets 8190 with cruise off through as no command, so the pulse reaches the PCM.
+The tracks below are still blocked there, which allows only the empty captured frames.
+
+The radar's other msgs go along too:
 its six track slots (0x361 to 0x366) and its fixed frame (0x499), as logged every 0.1 s from 2 s before the pulse to
 0.7 s after, when the logged car stopped braking. Slot 0x362 holds the target, closing from 17.6 m to 9.4 m at the
 pulse and 5.3 m at the end. These are the radar's only msgs on bus 0 of the 2022 CX-5: with it silenced, nothing else

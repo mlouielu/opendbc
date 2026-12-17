@@ -1,8 +1,8 @@
 import unittest
 
-from opendbc.car.mazda.aeb_replay import (AEB_CTRL_FRAMES, AEB_INFO_FRAMES, REPLAY_COOLDOWN_FRAMES, AebReplay,
-                                          aeb_crz_ctrl, aeb_crz_info)
-from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
+from opendbc.car.mazda.aeb_replay import (AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS, AEB_TRACK_ONSET, AEB_TRACKS,
+                                          REPLAY_COOLDOWN_FRAMES, AebReplay, aeb_crz_ctrl, aeb_crz_info)
+from opendbc.car.mazda.mazdacan import create_radar_msgs, crz_info_inverted_sum
 
 # the logged event's frames (mazda_aeb/results/incident_frames.csv): its first AEB frame has counter 15
 CRZ_CTRL_STANDBY = bytes.fromhex("036087a000000000")
@@ -29,45 +29,96 @@ class TestAebFrames(unittest.TestCase):
     self.assertEqual(CRZ_CTRL_AEB, aeb_crz_ctrl(CRZ_CTRL_STANDBY))
 
 
+# the logged track and fixed frames around the pulse (mazda_aeb/results/incident_frames.csv), with their counters
+LOGGED_TRACKS = {
+  (0x362, 22.320): bytes.fromhex("096147f3fc079986"),  # the target at 9.38 m, +5.1 deg, closing 6.06 m/s
+  (0x361, 22.320): bytes.fromhex("244e71fc1ccf4c86"),
+  (0x499, 22.320): bytes.fromhex("0008c00000000000"),
+}
+ROW = {22.320: AEB_TRACK_ONSET}
+
+
+class TestAebTracks(unittest.TestCase):
+  def test_reproduces_the_logged_frames(self):
+    for (addr, t), logged in LOGGED_TRACKS.items():
+      replay = AebReplay()
+      replay.row = ROW[t]
+      out = {a: d for a, d, _ in replay.radar_msgs(create_radar_msgs(0, logged[7] & 0x0F), logged[7] & 0x0F)}
+      self.assertEqual(logged, out[addr], hex(addr))
+
+  def test_every_radar_msg_and_only_those(self):
+    replay = AebReplay()
+    replay.row = 0
+    empty = create_radar_msgs(2, 5)
+    out = replay.radar_msgs(empty, 5)
+    self.assertEqual(sorted(AEB_TRACK_ADDRS), sorted(a for a, _, _ in empty))
+    self.assertEqual([(a, b) for a, _, b in empty], [(a, b) for a, _, b in out])
+    for (addr, dat, _), row in zip(out, (AEB_TRACKS[0][AEB_TRACK_ADDRS.index(a)] for a, _, _ in out), strict=True):
+      if addr != 0x499:
+        self.assertEqual(5, dat[7] & 0x0F)  # openpilot's counter
+      self.assertEqual(bytes.fromhex(row)[:7], dat[:7])
+
+  def test_the_target_closes_in_slot_0x362(self):
+    dist = [int(r[AEB_TRACK_ADDRS.index(0x362)][:3], 16) / 16 for r in AEB_TRACKS]
+    self.assertTrue(all(b < a for a, b in zip(dist, dist[1:], strict=False)))
+    self.assertEqual(9.375, dist[AEB_TRACK_ONSET])
+
+
 class TestAebReplay(unittest.TestCase):
   def run_replay(self, replay, frames, enabled=True, allowed=True, cancel=None):
-    """frames control frames, a CRZ cycle every other one. Returns the CRZ_INFO and CRZ_CTRL sent per cycle"""
-    out = []
+    """frames control frames, a CRZ cycle every other one and the other radar msgs every tenth, as the car
+    controller sends them. Returns the CRZ_INFO and CRZ_CTRL sent per cycle, and the radar msgs per 10 Hz cycle"""
+    out, tracks = [], []
     for f in range(frames):
       replay.update(enabled, allowed, cancel(f) if cancel else False)
       if f % 2 == 0:
         out.append((replay.crz_info(standby(f // 2)), replay.crz_ctrl(CRZ_CTRL_STANDBY)))
         replay.next_cycle()
+      if f % 10 == 0:
+        tracks.append(replay.radar_msgs(create_radar_msgs(0, f // 10), f // 10))
+        replay.next_row()
+    self.tracks = tracks
     return out
+
+  def replayed_rows(self):
+    """the 10 Hz cycles that carried the logged frames"""
+    empty = {a: d[:7] for a, d, _ in create_radar_msgs(0, 0)}
+    return [i for i, msgs in enumerate(self.tracks) if any(a == 0x362 and d[:7] != empty[a] for a, d, _ in msgs)]
 
   def aeb_cycles(self, out):
     return [i for i, (info, _) in enumerate(out) if info[0] == 0x8D], [i for i, (_, ctrl) in enumerate(out) if ctrl[6] & 0x07]
 
   def test_one_pulse_per_press(self):
     replay = AebReplay()
-    out = self.run_replay(replay, 100, cancel=lambda f: 10 <= f < 40)  # held 0.3 s
+    out = self.run_replay(replay, 400, cancel=lambda f: 10 <= f < 40)  # held 0.3 s
+    # the tracks from the press's own 10 Hz cycle (frame 10), every row once
+    self.assertEqual(list(range(1, 1 + len(AEB_TRACKS))), self.replayed_rows())
+    # the bits from the CRZ cycle after the onset row, 20 ms later
+    onset = (1 + AEB_TRACK_ONSET) * 5 + 1
     info, ctrl = self.aeb_cycles(out)
-    self.assertEqual(list(range(5, 5 + AEB_INFO_FRAMES)), info)
-    self.assertEqual(list(range(5, 5 + AEB_CTRL_FRAMES)), ctrl)
+    self.assertEqual(list(range(onset, onset + AEB_INFO_FRAMES)), info)
+    self.assertEqual(list(range(onset, onset + AEB_CTRL_FRAMES)), ctrl)
     self.assertEqual(1, replay.started)
+    self.assertFalse(replay.active)
     for i, (dat, _) in enumerate(out):
       self.assertEqual(crz_info_inverted_sum(dat), dat[7], i)
       self.assertEqual((i % 16), dat[6] & 0x0F)  # openpilot's own counter throughout
 
   def test_nothing_unless_enabled_and_allowed(self):
     for enabled, allowed in ((False, True), (True, False)):
-      out = self.run_replay(AebReplay(), 100, enabled, allowed, cancel=lambda f: f == 10)
+      out = self.run_replay(AebReplay(), 400, enabled, allowed, cancel=lambda f: f == 10)
       self.assertEqual(([], []), self.aeb_cycles(out))
+      self.assertEqual([], self.replayed_rows())
 
   def test_stops_at_once_when_no_longer_allowed(self):
-    replay = AebReplay()
-    for f in range(4):
-      replay.update(True, True, f == 0)
-      replay.next_cycle()
-    self.assertTrue(replay.active)
-    replay.update(True, False, False)
-    self.assertFalse(replay.active)
-    self.assertEqual(standby(3), replay.crz_info(standby(3)))
+    for stop_at in (5, (AEB_TRACK_ONSET + 3) * 10):  # while the tracks lead up, and in the pulse
+      replay = AebReplay()
+      self.run_replay(replay, stop_at, cancel=lambda f: f == 0)
+      self.assertTrue(replay.active)
+      replay.update(True, False, False)
+      self.assertFalse(replay.active)
+      self.assertEqual(standby(3), replay.crz_info(standby(3)))
+      self.assertEqual(create_radar_msgs(0, 3), replay.radar_msgs(create_radar_msgs(0, 3), 3))
 
   def test_cooldown_between_presses(self):
     replay = AebReplay()

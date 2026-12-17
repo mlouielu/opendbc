@@ -235,7 +235,8 @@ class CarController(CarControllerBase):
       self.aeb_replay.next_cycle()
     if self.radar_msg_frames % 10 == 0:
       for bus in RADAR_BUSES:
-        can_sends.extend(mazdacan.create_radar_msgs(bus, self.radar_counter))
+        can_sends.extend(self.aeb_replay.radar_msgs(mazdacan.create_radar_msgs(bus, self.radar_counter), self.radar_counter))
       self.radar_counter = (self.radar_counter + 1) % 16
+      self.aeb_replay.next_row()
     self.radar_msg_frames += 1
     return can_sends

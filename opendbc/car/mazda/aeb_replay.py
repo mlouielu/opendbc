@@ -14,8 +14,17 @@ ACCEL_CMD stayed at the standby 3.998 throughout: if this is the AEB request, it
 It only runs while openpilot owns the radar's msgs (the radar is silenced), with openpilot and cruise disengaged, as
 in the logged event. Each such frame is openpilot's standby frame with those bits laid over it, its own counter
 and the checksum recomputed. Nothing else is touched, so the bits of the main switch stay as openpilot reads them.
-A CANCEL press starts the pulse. It stops at once, back to plain standby frames, when the replay is no longer allowed.
-The route's sendcan and CRZ_EVENTS, TRACTION.BRAKE and the brake pressure show what came of it.
+
+Route 72 replayed only those bits: the cluster warned, the car never braked. So the radar's other msgs go along too:
+its six track slots (0x361 to 0x366) and its fixed frame (0x499), as logged every 0.1 s from 2 s before the pulse to
+0.7 s after, when the logged car stopped braking. Slot 0x362 holds the target, closing from 17.6 m to 9.4 m at the
+pulse and 5.3 m at the end. These are the radar's only msgs on bus 0 of the 2022 CX-5: with it silenced, nothing else
+of its goes quiet. Each frame is sent as logged but for its counter, openpilot's own in the low nibble of byte 7; 0x499
+has none. The tracks carry no checksum.
+
+A CANCEL press starts the tracks, and the bits begin at the first CRZ cycle after the last tracks before the pulse,
+about 20 ms later where the log had 9 ms. It stops at once, back to plain standby and empty tracks, when the replay is
+no longer allowed. The route's sendcan and CRZ_EVENTS, TRACTION.BRAKE and the brake pressure show what came of it.
 """
 from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
 
@@ -23,6 +32,40 @@ AEB_INFO_FRAMES = 15        # CRZ_INFO cycles (50 Hz) of the pulse
 AEB_INFO_BIT44_FRAMES = 10  # of them with bit 44
 AEB_CTRL_FRAMES = 20        # CRZ_CTRL cycles with the code
 AEB_ERROR_STATUS = 0x8D
+AEB_TRACK_ADDRS = (0x361, 0x362, 0x363, 0x364, 0x365, 0x366, 0x499)
+# the logged frames of AEB_TRACK_ADDRS every 0.1 s, the tracks' counter nibble cleared. The time is the tracks'; 0x499
+# went 50 ms after them
+AEB_TRACKS = (
+  ("284EB9FBFCCF3580", "12DFE1F85C080180", "44FFC3F8BD500000", "FFF7FEFE1FC00000", "4B60B032C87019C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.32 s
+  ("27FEB5FBDCCF3680", "127FDBF81C080180", "44AFC1F89D500000", "FFF7FEFE1FC00000", "4A20B432387119C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.42 s
+  ("27BEABFBBCCF3780", "122FDDF7FC080180", "444FC1F87D500000", "FFF7FEFE1FC00000", "48D0BA31A07219C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.52 s
+  ("278EA1FB9CCF3980", "11DFD9F7FC07FD80", "43EFB7F87D500000", "FFF7FEFE1FC00000", "4770C030F87319C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.62 s
+  ("274E9BFB9CCF3A80", "116FDFF7DC07FD80", "436FB1F85D400000", "FFF7FEFE1FC00000", "4640C630587519C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.72 s
+  ("26FE93FB9CCF3C80", "10EFE1F7BC07F980", "42FFADF83D500000", "FFF7FEFE1FC00000", "4500CA2FC07719C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.82 s
+  ("26BE91FB9CCF3E80", "107FDDF7BC07FD80", "428FB3F85D500000", "FFF7FEFE1FC00000", "43C0D47FFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 20.92 s
+  ("268E8DFBBCCF4080", "0FFFDBF79C07FD80", "421FB3F87D500000", "FFF7FEFE1FC00000", "4290DA7FFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.02 s
+  ("265E89FBDCCF4280", "0F8FDDF79C07F980", "41BFADF89D500000", "FFF7FEFE1FC00000", "4150DE7FFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.12 s
+  ("261E87FBFCCF4480", "0F1FEBF77C07FD80", "415FB1F8DD500000", "FFF7FEFE1FC00000", "4010EC7FFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.22 s
+  ("25EE7FFBFCCF4680", "0EBFF5F75C07F980", "410FAFF91D500000", "FFF7FEFE1FC00000", "3EE0F6FFFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.32 s
+  ("25AE6DFC1CCF4880", "0E4FF1F71C07ED80", "40AFA1F95D500000", "FFF7FEFE1FC00000", "3DA0FEFFFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.42 s
+  ("259E67FC1CCF4A80", "0DDFF7F6FC07E580", "405F9BF99D500000", "FFF7FEFE1FC00000", "3C8104FFFBFF1BC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.52 s
+  ("258E6FFC3CCF4B80", "0D6001F6BC07E180", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.62 s
+  ("255E69FC5CCF4D80", "0CE00FF67C07D580", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.72 s
+  ("252E61FC7CCF4D80", "0C601DF63C07C580", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.82 s
+  ("24EE65FC5CCF4C80", "0BE043F5DC07B580", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 21.92 s
+  ("24AE6DFC7CCF4D80", "0B507BF57C07B580", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.02 s
+  ("24AE7BFC5CCF4D80", "0AB0AFF51C07B980", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.12 s
+  ("248E81FC3CCF4D80", "0A00F9F47C07B580", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.22 s
+  ("244E71FC1CCF4C80", "096147F3FC079980", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "431F327FFBFF13C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.32 s
+  ("23FE79FBDCCF4B80", "08C1A1F33C079580", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "423F3C7FFBFF13C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.42 s
+  ("23CE95FBDCCF4C80", "0851F5F2DC07A180", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "417F467FFBFF13C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.52 s
+  ("238EBDFC1CCF4F80", "07C251F2BC07BC80", "FFF7FEFE1FC00000", "FFF7FEFE1FC00000", "40BF527FFBFF13C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.62 s
+  ("234ED9FC3CCF5480", "0732ABF2BC07E200", "38FFCFF45C600000", "FFF7FEFE1FC00000", "3FFF5E7FFBFF13C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.72 s
+  ("230EB5FC5CCF5680", "06930FF2BC07CA80", "38AFDFF49C600000", "3F1F6BF21D000000", "3F1F6A7FFBFF13C0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.82 s
+  ("22DE9BFC7CCF5780", "05F38FF29C17A280", "FFF7FEFE1FC00000", "3E7F3DF2BD000000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 22.92 s
+  ("22BE8DFC5CCF5580", "054419F29C177100", "FFF7FEFE1FC00000", "3E0F91F3DD200000", "FFF7FE7FFBFF3FC0", "FFF7FE7FFBFF3FC0", "0008C00000000000"),  # 23.02 s
+)
+AEB_TRACK_ONSET = 20  # the row of the last tracks before the pulse (22.32 s; the first 0x8D frame was at 22.329 s)
 REPLAY_MAX_SPEED = 20 / 3.6  # m/s: a parking lot, as the logged event (vEgo ~6 m/s)
 REPLAY_COOLDOWN_FRAMES = 500  # control frames (5 s) from one start to the next
 
@@ -47,16 +90,30 @@ def aeb_crz_ctrl(dat: bytes) -> bytes:
   return bytes(out)
 
 
+def aeb_radar_msgs(msgs: list, row: int, counter: int) -> list:
+  """openpilot's radar msgs with the logged frames of the given row in place of its empty ones"""
+  out = []
+  for addr, dat, bus in msgs:
+    if addr in AEB_TRACK_ADDRS:
+      dat = bytearray.fromhex(AEB_TRACKS[row][AEB_TRACK_ADDRS.index(addr)])
+      if addr != 0x499:
+        dat[7] |= counter % 16
+      dat = bytes(dat)
+    out.append((addr, dat, bus))
+  return out
+
+
 class AebReplay:
   def __init__(self):
     self.cycle: int | None = None  # CRZ cycle of the pulse under way
+    self.row: int | None = None    # AEB_TRACKS row going out next
     self.cooldown = 0
     self.cancel_last = False
     self.started = 0
 
   @property
   def active(self) -> bool:
-    return self.cycle is not None
+    return self.cycle is not None or self.row is not None
 
   def update(self, enabled: bool, allowed: bool, cancel_pressed: bool) -> None:
     """Every control frame. enabled: the developer switch; allowed: openpilot owns the radar's msgs, nothing is
@@ -65,9 +122,9 @@ class AebReplay:
     self.cancel_last = cancel_pressed
     self.cooldown = max(self.cooldown - 1, 0)
     if not (enabled and allowed):
-      self.cycle = None
-    elif pressed and self.cycle is None and self.cooldown == 0:
-      self.cycle = 0
+      self.cycle = self.row = None
+    elif pressed and not self.active and self.cooldown == 0:
+      self.row = 0
       self.cooldown = REPLAY_COOLDOWN_FRAMES
       self.started += 1
 
@@ -79,9 +136,22 @@ class AebReplay:
   def crz_ctrl(self, dat: bytes) -> bytes:
     return dat if self.cycle is None else aeb_crz_ctrl(dat)
 
+  def radar_msgs(self, msgs: list, counter: int) -> list:
+    """openpilot's radar msgs (mazdacan.create_radar_msgs) of one cycle, with the logged ones while the tracks play"""
+    return msgs if self.row is None else aeb_radar_msgs(msgs, self.row, counter)
+
   def next_cycle(self) -> None:
     """After each CRZ cycle sent"""
     if self.cycle is not None:
       self.cycle += 1
       if self.cycle >= max(AEB_INFO_FRAMES, AEB_CTRL_FRAMES):
         self.cycle = None
+
+  def next_row(self) -> None:
+    """After each cycle of the radar's other msgs sent (10 Hz)"""
+    if self.row is not None:
+      if self.row == AEB_TRACK_ONSET:
+        self.cycle = 0  # the pulse, from the next CRZ cycle
+      self.row += 1
+      if self.row >= len(AEB_TRACKS):
+        self.row = None

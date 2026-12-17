@@ -31,9 +31,16 @@ What goes in the copy:
   while it holds a stop itself, it alone launches.
 - Hysteresis on that switch, Liberzon, Switching in Systems and Control (2003): priority is taken below
   BRAKE_PRIORITY_ON and given back above BRAKE_PRIORITY_OFF, so a radar command sitting at the threshold doesn't chatter.
-- Bumpless transfer, Hanus, Kinnaert & Henrotte, Automatica 23(6), 1987: the command starts from the radar's own on
-  the first copy and may rise by at most JERK_UP from the last one sent, so taking over and getting the command back
-  after the radar braked are both smooth. Falling is never limited.
+- Bumpless transfer, Hanus, Kinnaert & Henrotte, Automatica 23(6), 1987: the command starts from the one the
+  powertrain is acting on and may rise by at most JERK_UP from the last one sent, so taking over and getting the
+  command back after the radar braked are both smooth. Falling is never limited. Without a pedal that is the radar's
+  own command, which the PCM follows. After the gas it isn't: the driver's foot drove the car, the radar's command
+  and the PCM's ACCEL_REQUEST were both elsewhere (drive 70 at 28.1 s: car +0.8, radar +1.8, PCM -0.4, and starting
+  from the radar's stepped the PCM's request from -0.5 to +1.7). The PCM's ACCEL_REQUEST isn't the car's state then
+  either: off a command it tracks the car's acceleration slowly, rising at about 0.3 m/s^3 (drive 74), so under the
+  gas it lags the car by 1 to 2 m/s^2. So the first copy after the gas starts from the car's own acceleration (aEgo,
+  as openpilot's planner resets to it). Simulated over drives 70 and 74 with a first-order powertrain fitted to 60
+  releases (mazda_aeb/handover_sim.py), it moved the car least of the radar's command, the PCM's request and aEgo.
 - HEURISTIC: the two thresholds. -1.5 m/s^2 is the value the race simulation (mazda_pcm_twin.py) was run with, not a
   derived one. The grounded alternatives are the pure low select (BRAKE_PRIORITY_ON = +inf: openpilot may only ever
   brake more than the radar) or a threshold taken from the radar's own command statistics once its emergency path is
@@ -146,6 +153,7 @@ class RadarShadow:
     self.unlatch = False  # the launch's RESUME_UNLATCHING pulse is playing
     self.radar_accel = 0.
     self.sent = 0
+    self.after_gas = False  # the gas was pressed since the last copy: the next takeover starts from the car's accel
 
   @property
   def accel(self) -> float:
@@ -178,10 +186,13 @@ class RadarShadow:
     return cmd.accel
 
   def update(self, enabled: bool, allowed: bool, stock_frame: bytes | None, plan: float, v_ego: float,
-             standstill: bool, body_hold: bool = False) -> bytes | None:
+             standstill: bool, body_hold: bool = False, a_ego: float | None = None,
+             gas_pressed: bool = False) -> bytes | None:
     """One control frame. stock_frame: the radar's CRZ_INFO received this frame, None when none came. plan: the
-    acceleration openpilot asks for. body_hold: EPB or Auto Hold holds the car. Returns the copy to send on bus 0
-    now, or None"""
+    acceleration openpilot asks for. body_hold: EPB or Auto Hold holds the car. a_ego: the car's acceleration, where
+    the first copy after the gas starts. Returns the copy to send on bus 0 now, or None"""
+    if gas_pressed:
+      self.after_gas = True
     if not (enabled and allowed):
       self.stop()
       return None
@@ -196,9 +207,12 @@ class RadarShadow:
       return None
     self.radar_accel = radar_accel
     if not self.active:
+      start = radar_accel
+      if self.after_gas and a_ego is not None:
+        start = min(max(a_ego, ACCEL_MIN), ACCEL_MAX)
       self.shaper.reset()
-      self.shaper.last_accel = radar_accel
-      self.arbiter.reset(radar_accel)
+      self.shaper.last_accel = start
+      self.arbiter.reset(start)
       self.plan = self._shape(plan, v_ego, standstill, body_hold)
 
     last = self.arbiter.accel
@@ -213,5 +227,6 @@ class RadarShadow:
     self.arbiter.accel = crz_info_accel(dat)  # as sent, to the bit
     self.ownership.cycle(self.arbiter.accel, radar_accel)
     self.active = True
+    self.after_gas = False
     self.sent += 1
     return dat

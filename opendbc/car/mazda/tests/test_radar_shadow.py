@@ -154,7 +154,7 @@ class TestRadarShadow(unittest.TestCase):
     for f in range(start, start + frames):
       stock = radar(radar_accel, f // 2) if f % 2 == 0 else None
       dat = shadow.update(kw.get("enabled", True), kw.get("allowed", True), stock, plan, v_ego, kw.get("standstill", False),
-                          kw.get("body_hold", False))
+                          kw.get("body_hold", False), a_ego=kw.get("a_ego"), gas_pressed=kw.get("gas_pressed", False))
       if dat is not None:
         out.append((f, dat))
     return shadow, out
@@ -182,6 +182,39 @@ class TestRadarShadow(unittest.TestCase):
     self.assertLessEqual(accels[0] - -0.3, STEP + RAW)
     for a, b in zip(accels, accels[1:], strict=False):
       self.assertLessEqual(b - a, STEP + RAW)
+
+  def test_after_the_gas_starts_from_the_cars_acceleration(self):
+    # drive 70 at 28.1 s: the radar at +1.8 while the gas drove the car at +0.8, openpilot's plan +0.8
+    shadow, out = self.run_shadow(20, plan=0.8, radar_accel=1.8, allowed=False, gas_pressed=True)
+    self.assertEqual([], out)
+    shadow, out = self.run_shadow(20, plan=0.8, radar_accel=1.8, a_ego=0.8, shadow=shadow, start=20)
+    accels = [crz_info_accel(dat) for _, dat in out]
+    self.assertAlmostEqual(0.8, accels[0], delta=STEP + RAW)
+    self.assertTrue(all(abs(a - 0.8) <= STEP + RAW for a in accels))
+
+  def test_after_the_gas_rises_from_the_car_within_the_jerk_limit(self):
+    # a launch at 5 m/s, where the shaper lets a positive command climb at 3 m/s^3
+    shadow, _ = self.run_shadow(10, plan=1.5, v_ego=5., allowed=False, gas_pressed=True)
+    _, out = self.run_shadow(100, plan=1.5, radar_accel=1.5, v_ego=5., a_ego=0.2, shadow=shadow, start=10)
+    accels = [crz_info_accel(dat) for _, dat in out]
+    self.assertLessEqual(accels[0] - 0.2, STEP + RAW)
+    for a, b in zip(accels, accels[1:], strict=False):
+      self.assertLessEqual(b - a, STEP + RAW)
+    self.assertAlmostEqual(1.5, accels[-1], delta=RAW)
+
+  def test_only_the_takeover_after_the_gas_starts_from_the_car(self):
+    shadow, _ = self.run_shadow(10, plan=0.5, allowed=False, gas_pressed=True)
+    shadow, _ = self.run_shadow(10, plan=0.5, radar_accel=0.5, a_ego=0.5, shadow=shadow, start=10)
+    self.assertFalse(shadow.after_gas)
+    # dropped again without the gas (here not allowed): back from the radar's command
+    shadow, _ = self.run_shadow(10, plan=0.5, allowed=False, shadow=shadow, start=20)
+    _, out = self.run_shadow(4, plan=1.0, radar_accel=-0.3, a_ego=0.9, shadow=shadow, start=30)
+    self.assertLessEqual(crz_info_accel(out[0][1]) - -0.3, STEP + RAW)
+
+  def test_without_the_cars_acceleration_starts_from_the_radar(self):
+    shadow, _ = self.run_shadow(10, plan=0.5, allowed=False, gas_pressed=True)
+    _, out = self.run_shadow(4, plan=1.0, radar_accel=-0.3, shadow=shadow, start=10)
+    self.assertLessEqual(crz_info_accel(out[0][1]) - -0.3, STEP + RAW)
 
   def test_the_radars_hard_brake_goes_out_at_once(self):
     shadow, _ = self.run_shadow(200, plan=0.5, radar_accel=0.)

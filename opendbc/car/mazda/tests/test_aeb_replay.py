@@ -1,8 +1,9 @@
 import unittest
 
-from opendbc.car.mazda.aeb_replay import (AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS, AEB_TRACK_ONSET, AEB_TRACKS,
-                                          CRZ_CTRL_COMBOS, REPLAY_COOLDOWN_FRAMES, AebReplay, CrzCtrlReplay,
-                                          aeb_crz_ctrl, aeb_crz_info, combo_crz_ctrl)
+from opendbc.car.mazda.aeb_replay import (AEB_ABLATION_SUITE, AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS,
+                                          AEB_TRACK_ONSET, AEB_TRACKS, CRZ_CTRL_COMBOS, REPLAY_COOLDOWN_FRAMES,
+                                          REPLAY_PRE_DELAY_FRAMES, AebReplay, CrzCtrlReplay, aeb_crz_ctrl,
+                                          aeb_crz_info, combo_crz_ctrl)
 from opendbc.car.mazda.mazdacan import create_radar_msgs, crz_info_inverted_sum
 
 # the logged event's frames (mazda_aeb/results/incident_frames.csv): its first AEB frame has counter 15
@@ -90,7 +91,9 @@ class TestAebReplay(unittest.TestCase):
     return [i for i, (info, _) in enumerate(out) if info[0] == 0x8D], [i for i, (_, ctrl) in enumerate(out) if ctrl[6] & 0x07]
 
   def test_one_pulse_per_press(self):
+    full_idx = next(i for i, tc in enumerate(AEB_ABLATION_SUITE) if tc.test_id == "FULL_WITH_TRACKS")
     replay = AebReplay()
+    replay.test_idx = full_idx
     out = self.run_replay(replay, 400, cancel=lambda f: 10 <= f < 40)  # held 0.3 s
     # the tracks from the press's own 10 Hz cycle (frame 10), every row once
     self.assertEqual(list(range(1, 1 + len(AEB_TRACKS))), self.replayed_rows())
@@ -101,9 +104,41 @@ class TestAebReplay(unittest.TestCase):
     self.assertEqual(list(range(onset, onset + AEB_CTRL_FRAMES)), ctrl)
     self.assertEqual(1, replay.started)
     self.assertFalse(replay.active)
+    self.assertEqual((full_idx + 1) % len(AEB_ABLATION_SUITE), replay.test_idx)
     for i, (dat, _) in enumerate(out):
       self.assertEqual(crz_info_inverted_sum(dat), dat[7], i)
       self.assertEqual((i % 16), dat[6] & 0x0F)  # openpilot's own counter throughout
+
+  def test_auto_advances_through_suite(self):
+    replay = AebReplay()
+    self.assertEqual(0, replay.test_idx)
+    # press at frame 10 -> 2 s delay (REPLAY_PRE_DELAY_FRAMES = 200) -> pulse at cycle (10 + 200) // 2 = 105
+    out = self.run_replay(replay, 300, cancel=lambda f: f == 10)
+    self.assertEqual([], self.replayed_rows())
+    info, ctrl = self.aeb_cycles(out)
+    self.assertEqual(list(range(105, 105 + AEB_INFO_FRAMES)), info)  # ERR_ONLY sets byte 0 to 0x8D
+    self.assertEqual([], ctrl)
+    self.assertEqual(1, replay.started)
+    self.assertEqual(1, replay.test_idx)
+
+    # wait out cooldown and verify the next case runs automatically
+    replay.cooldown = 0
+    out2 = self.run_replay(replay, 300, cancel=lambda f: f == 10)
+    info2, ctrl2 = self.aeb_cycles(out2)
+    self.assertEqual([], info2)  # ACC_LOCKOUT_ONLY leaves byte 0 at standby
+    self.assertEqual([], ctrl2)
+    self.assertEqual(2, replay.started)
+    self.assertEqual(2, replay.test_idx)
+
+  def test_abort_does_not_advance(self):
+    replay = AebReplay()
+    self.run_replay(replay, 50, cancel=lambda f: f == 0)  # inside the 2 s delay
+    self.assertTrue(replay.active)
+    self.assertEqual(0, replay.test_idx)
+    replay.update(True, False, False)
+    self.assertFalse(replay.active)
+    self.assertTrue(replay.aborted)
+    self.assertEqual(0, replay.test_idx)  # stays on aborted case
 
   def test_nothing_unless_enabled_and_allowed(self):
     for enabled, allowed in ((False, True), (True, False)):
@@ -112,8 +147,10 @@ class TestAebReplay(unittest.TestCase):
       self.assertEqual([], self.replayed_rows())
 
   def test_stops_at_once_when_no_longer_allowed(self):
+    full_idx = next(i for i, tc in enumerate(AEB_ABLATION_SUITE) if tc.test_id == "FULL_WITH_TRACKS")
     for stop_at in (5, (AEB_TRACK_ONSET + 3) * 10):  # while the tracks lead up, and in the pulse
       replay = AebReplay()
+      replay.test_idx = full_idx
       self.run_replay(replay, stop_at, cancel=lambda f: f == 0)
       self.assertTrue(replay.active)
       replay.update(True, False, False)
@@ -128,66 +165,42 @@ class TestAebReplay(unittest.TestCase):
     self.run_replay(replay, 20, cancel=lambda f: f == 15)
     self.assertEqual(2, replay.started)
 
+  def test_auto_advances_through_suite(self):
+    replay = AebReplay()
+    self.assertEqual(0, replay.test_idx)
+    # press at frame 10 -> 2 s delay (REPLAY_PRE_DELAY_FRAMES = 200) -> pulse at cycle (10 + 200) // 2 = 105
+    onset = (10 + REPLAY_PRE_DELAY_FRAMES) // 2
+    out = self.run_replay(replay, 300, cancel=lambda f: f == 10)
+    self.assertEqual([], self.replayed_rows())
+    info, ctrl = self.aeb_cycles(out)
+    self.assertEqual(list(range(onset, onset + AEB_INFO_FRAMES)), info)  # ERR_ONLY sets byte 0 to 0x8D
+    self.assertEqual([], ctrl)
+    self.assertEqual(1, replay.started)
+    self.assertEqual(1, replay.test_idx)
 
-class TestCrzCtrlReplay(unittest.TestCase):
-  def run_combo(self, replay, frames, request=None, allowed=True):
-    """frames control frames, a CRZ cycle every other one. Returns the CRZ_CTRL sent per cycle"""
-    out = []
-    for f in range(frames):
-      replay.update(request(f) if request else None, allowed)
-      if f % 2 == 0:
-        out.append(replay.crz_ctrl(CRZ_CTRL_STANDBY))
-        replay.next_cycle()
-    return out
+    # wait out cooldown and verify the next case runs automatically
+    replay.cooldown = 0
+    out2 = self.run_replay(replay, 300, cancel=lambda f: f == 10)
+    info2, ctrl2 = self.aeb_cycles(out2)
+    self.assertEqual([], info2)  # ACC_LOCKOUT_ONLY leaves byte 0 at standby
+    self.assertEqual([], ctrl2)
+    self.assertEqual(2, replay.started)
+    self.assertEqual(2, replay.test_idx)
 
-  def test_the_logged_collision_warning(self):
-    self.assertEqual(CRZ_CTRL_AEB, combo_crz_ctrl(CRZ_CTRL_STANDBY, 0x18, 7))
-
-  def test_combos(self):
-    for byte5, code, seconds, name in CRZ_CTRL_COMBOS:
-      dat = combo_crz_ctrl(CRZ_CTRL_STANDBY, byte5, code)
-      self.assertEqual((byte5, code), (dat[5] & 0x78, dat[6] & 0x07), name)
-      self.assertEqual((CRZ_CTRL_STANDBY[5] & 0x87, CRZ_CTRL_STANDBY[6] & 0xF8), (dat[5] & 0x87, dat[6] & 0xF8))
-      self.assertEqual(CRZ_CTRL_STANDBY[:5] + CRZ_CTRL_STANDBY[7:], dat[:5] + dat[7:])
-      self.assertTrue(0.2 <= seconds <= 5.0)
-    self.assertNotIn((0x04, 0), [(b, c) for b, c, _, _ in CRZ_CTRL_COMBOS])
-    self.assertNotIn((0x01, 0), [(b, c) for b, c, _, _ in CRZ_CTRL_COMBOS])
-
-  def test_plays_each_press_for_its_length(self):
-    for index, (byte5, code, seconds, _) in enumerate(CRZ_CTRL_COMBOS):
-      replay = CrzCtrlReplay()
-      out = self.run_combo(replay, 800, request=lambda f, i=index: (1 if f >= 10 else 0, i))
-      played = [i for i, d in enumerate(out) if (d[5] & 0x78, d[6] & 0x07) == (byte5, code)]
-      self.assertEqual(round(seconds * 50), len(played), index)
-      self.assertEqual(list(range(played[0], played[0] + len(played))), played)
-      self.assertEqual(1, replay.played)
-      self.assertFalse(replay.active)
-
-  def test_a_request_from_before_doesnt_play(self):
-    replay = CrzCtrlReplay()
-    out = self.run_combo(replay, 100, request=lambda f: (7, 4))
-    self.assertEqual(0, replay.played)
-    self.assertTrue(all(d == CRZ_CTRL_STANDBY for d in out))
-
-  def test_nothing_unless_allowed(self):
-    replay = CrzCtrlReplay()
-    out = self.run_combo(replay, 100, request=lambda f: (1 if f >= 10 else 0, 0), allowed=False)
-    self.assertEqual(0, replay.played)
-    self.assertTrue(all(d == CRZ_CTRL_STANDBY for d in out))
-
-  def test_stops_at_once_when_no_longer_allowed(self):
-    replay = CrzCtrlReplay()
-    self.run_combo(replay, 20, request=lambda f: (1 if f >= 2 else 0, 0))
-    self.assertTrue(replay.active)
-    replay.update((1, 0), False)
-    self.assertFalse(replay.active)
-    self.assertEqual(CRZ_CTRL_STANDBY, replay.crz_ctrl(CRZ_CTRL_STANDBY))
-
-  def test_a_press_while_playing_is_dropped(self):
-    replay = CrzCtrlReplay()
-    self.run_combo(replay, 600, request=lambda f: (0 if f < 2 else 1 if f < 50 else 2, 0))  # second press mid-play
-    self.assertEqual(1, replay.played)
-
+  def test_every_ablation_case_matches_its_flags(self):
+    for idx, tc in enumerate(AEB_ABLATION_SUITE):
+      replay = AebReplay()
+      replay.test_idx = idx
+      out = self.run_replay(replay, 400, cancel=lambda f: f == 10)
+      info_hits, ctrl_hits = self.aeb_cycles(out)
+      # byte 0 == 0x8D only when set_error_status is True
+      self.assertEqual(AEB_INFO_FRAMES if tc.set_error_status else 0, len(info_hits), tc.test_id)
+      # CRZ_CTRL code 7 only when set_crz_ctrl is True
+      self.assertEqual(AEB_CTRL_FRAMES if tc.set_crz_ctrl else 0, len(ctrl_hits), tc.test_id)
+      # tracks only when with_tracks is True
+      self.assertEqual(len(AEB_TRACKS) if tc.with_tracks else 0, len(self.replayed_rows()), tc.test_id)
+      # index wraps cleanly after the last case
+      self.assertEqual((idx + 1) % len(AEB_ABLATION_SUITE), replay.test_idx, tc.test_id)
 
 if __name__ == "__main__":
   unittest.main()

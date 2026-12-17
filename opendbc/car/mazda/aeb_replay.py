@@ -31,6 +31,7 @@ A CANCEL press starts the tracks, and the bits begin at the first CRZ cycle afte
 about 20 ms later where the log had 9 ms. It stops at once, back to plain standby and empty tracks, when the replay is
 no longer allowed. The route's sendcan and CRZ_EVENTS, TRACTION.BRAKE and the brake pressure show what came of it.
 """
+from dataclasses import dataclass
 from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
 
 AEB_INFO_FRAMES = 15        # CRZ_INFO cycles (50 Hz) of the pulse
@@ -73,17 +74,57 @@ AEB_TRACKS = (
 AEB_TRACK_ONSET = 20  # the row of the last tracks before the pulse (22.32 s; the first 0x8D frame was at 22.329 s)
 REPLAY_MAX_SPEED = 20 / 3.6  # m/s: a parking lot, as the logged event (vEgo ~6 m/s)
 REPLAY_COOLDOWN_FRAMES = 500  # control frames (5 s) from one start to the next
+REPLAY_PRE_DELAY_FRAMES = 200  # 2.0 s @ 100 Hz control frames (matches AEB_TRACK_ONSET * 0.1 s)
+
+@dataclass(frozen=True)
+class AebTestCase:
+  test_id: str
+  set_error_status: bool = False       # out[0] = AEB_ERROR_STATUS
+  clear_acc_set_allowed: bool = False  # out[4] &= ~0x04 when cycle > 0
+  bit44_frames: int = 0                # out[5] |= 0x10 while cycle < bit44_frames
+  set_bit53: bool = False              # out[6] |= 0x20 for entire AEB_INFO_FRAMES window
+  set_crz_ctrl: bool = False           # out[5] |= 0x18, out[6] |= 0x07 for AEB_CTRL_FRAMES
+  with_tracks: bool = False            # replay AEB_TRACKS before pulse
 
 
-def aeb_crz_info(dat: bytes, cycle: int) -> bytes:
-  """openpilot's standby CRZ_INFO with the AEB bits of the given pulse cycle"""
+AEB_ABLATION_SUITE = (
+  AebTestCase("ERR_ONLY", set_error_status=True),
+  AebTestCase("ACC_LOCKOUT_ONLY", clear_acc_set_allowed=True),
+  AebTestCase("BIT44_ONLY", bit44_frames=AEB_INFO_BIT44_FRAMES),
+  AebTestCase("BIT53_ONLY", set_bit53=True),
+  AebTestCase("CTRL_ONLY", set_crz_ctrl=True),
+  AebTestCase("ERR_PLUS_BIT44", set_error_status=True, clear_acc_set_allowed=True,
+              bit44_frames=AEB_INFO_BIT44_FRAMES),
+  AebTestCase("ERR_PLUS_BIT53", set_error_status=True, clear_acc_set_allowed=True,
+              set_bit53=True),
+  AebTestCase("FULL_NO_TRACKS", set_error_status=True, clear_acc_set_allowed=True,
+              bit44_frames=AEB_INFO_BIT44_FRAMES, set_bit53=True, set_crz_ctrl=True),
+  AebTestCase("FULL_WITH_TRACKS", set_error_status=True, clear_acc_set_allowed=True,
+              bit44_frames=AEB_INFO_BIT44_FRAMES, set_bit53=True, set_crz_ctrl=True,
+              with_tracks=True),
+)
+
+
+def aeb_crz_info(dat: bytes, cycle: int, tc: AebTestCase | None = None) -> bytes:
+  """openpilot's standby CRZ_INFO with the AEB bits of the given pulse cycle and test case"""
   out = bytearray(dat)
-  out[0] = AEB_ERROR_STATUS
-  if cycle > 0:
-    out[4] &= ~0x04 & 0xFF  # ACC_SET_ALLOWED
-  if cycle < AEB_INFO_BIT44_FRAMES:
-    out[5] |= 0x10
-  out[6] |= 0x20
+  if tc is None:
+    # legacy full reference behavior
+    out[0] = AEB_ERROR_STATUS
+    if cycle > 0:
+      out[4] &= ~0x04 & 0xFF
+    if cycle < AEB_INFO_BIT44_FRAMES:
+      out[5] |= 0x10
+    out[6] |= 0x20
+  else:
+    if tc.set_error_status:
+      out[0] = AEB_ERROR_STATUS
+    if tc.clear_acc_set_allowed and cycle > 0:
+      out[4] &= ~0x04 & 0xFF  # ACC_SET_ALLOWED
+    if cycle < tc.bit44_frames:
+      out[5] |= 0x10          # bit 44 (byte 5, mask 0x10)
+    if tc.set_bit53:
+      out[6] |= 0x20          # bit 53 (byte 6, mask 0x20)
   out[7] = crz_info_inverted_sum(out)
   return bytes(out)
 
@@ -179,16 +220,26 @@ class CrzCtrlReplay:
 
 
 class AebReplay:
-  def __init__(self):
-    self.cycle: int | None = None  # CRZ cycle of the pulse under way
-    self.row: int | None = None    # AEB_TRACKS row going out next
+  def __init__(self, suite: tuple[AebTestCase, ...] = AEB_ABLATION_SUITE, auto_advance: bool = True):
+    self.suite = suite
+    self.auto_advance = auto_advance
+    self.test_idx = 0
+    self.active_case: AebTestCase | None = None  # pinned for the duration of one run
+    self.delay = 0                               # pre-actuation countdown (trackless cases)
+    self.cycle: int | None = None                # CRZ cycle of the pulse under way
+    self.row: int | None = None                  # AEB_TRACKS row going out next
     self.cooldown = 0
     self.cancel_last = False
     self.started = 0
+    self.aborted = False
 
   @property
   def active(self) -> bool:
-    return self.cycle is not None or self.row is not None
+    return self.delay > 0 or self.cycle is not None or self.row is not None
+
+  @property
+  def current_case(self) -> AebTestCase:
+    return self.active_case if self.active_case is not None else self.suite[self.test_idx]
 
   def update(self, enabled: bool, allowed: bool, cancel_pressed: bool) -> None:
     """Every control frame. enabled: the developer switch; allowed: openpilot owns the radar's msgs, nothing is
@@ -196,20 +247,52 @@ class AebReplay:
     pressed = cancel_pressed and not self.cancel_last
     self.cancel_last = cancel_pressed
     self.cooldown = max(self.cooldown - 1, 0)
+
     if not (enabled and allowed):
+      if self.active:
+        self.aborted = True
+      self.delay = 0
       self.cycle = self.row = None
-    elif pressed and not self.active and self.cooldown == 0:
-      self.row = 0
+      self.active_case = None
+      return
+
+    if self.delay > 0:
+      self.delay -= 1
+      if self.delay == 0:
+        self.cycle = 0  # start pulse after the 2 s delay
+      return
+
+    if pressed and not self.active and self.cooldown == 0:
+      tc = self.suite[self.test_idx]
+      self.active_case = tc
+      self.aborted = False
+      if tc.with_tracks:
+        self.row = 0
+        self.delay = 0
+        self.cycle = None
+      else:
+        self.row = None
+        self.delay = REPLAY_PRE_DELAY_FRAMES
+        self.cycle = None
       self.cooldown = REPLAY_COOLDOWN_FRAMES
       self.started += 1
 
+  def _finish_if_done(self) -> None:
+    """Advance to the next test case only when delay, pulse, and tracks complete cleanly."""
+    if self.delay == 0 and self.cycle is None and self.row is None and self.active_case is not None:
+      if self.auto_advance and not self.aborted:
+        self.test_idx = (self.test_idx + 1) % len(self.suite)
+      self.active_case = None
+
   def crz_info(self, dat: bytes) -> bytes:
-    if self.cycle is None or self.cycle >= AEB_INFO_FRAMES:
+    if self.cycle is None or self.cycle >= AEB_INFO_FRAMES or self.active_case is None:
       return dat
-    return aeb_crz_info(dat, self.cycle)
+    return aeb_crz_info(dat, self.cycle, self.active_case)
 
   def crz_ctrl(self, dat: bytes) -> bytes:
-    return dat if self.cycle is None else aeb_crz_ctrl(dat)
+    if self.cycle is None or self.active_case is None or not self.active_case.set_crz_ctrl:
+      return dat
+    return aeb_crz_ctrl(dat)
 
   def radar_msgs(self, msgs: list, counter: int) -> list:
     """openpilot's radar msgs (mazdacan.create_radar_msgs) of one cycle, with the logged ones while the tracks play"""
@@ -221,6 +304,7 @@ class AebReplay:
       self.cycle += 1
       if self.cycle >= max(AEB_INFO_FRAMES, AEB_CTRL_FRAMES):
         self.cycle = None
+        self._finish_if_done()
 
   def next_row(self) -> None:
     """After each cycle of the radar's other msgs sent (10 Hz)"""
@@ -230,3 +314,4 @@ class AebReplay:
       self.row += 1
       if self.row >= len(AEB_TRACKS):
         self.row = None
+        self._finish_if_done()

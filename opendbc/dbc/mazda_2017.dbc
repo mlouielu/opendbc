@@ -222,7 +222,7 @@ BO_ 1416 MSG_18: 8 XXX
 
 BO_ 1086 DOORS: 8 XXX
  SG_ LEFTGATE : 32|1@0+ (1,0) [0|1] "" XXX
- SG_ NEW_SIGNAL_3 : 53|1@0+ (1,0) [0|255] "" XXX
+ SG_ BRAKE_LIGHTS : 53|1@0+ (1,0) [0|1] "" XXX
  SG_ KEYFOB_HORN : 2|1@0+ (1,0) [0|1] "" XXX
  SG_ KEYFOB_LOCK : 3|1@0+ (1,0) [0|1] "" XXX
  SG_ KEYFOB_UNLOCK : 4|1@0+ (1,0) [0|1] "" XXX
@@ -800,14 +800,14 @@ CM_ SG_ 1088 TJA_TRANSITION "3: if TJA signal is 3, otherwise set to 0";
 CM_ SG_ 1045 ABS_MALFUNCTION "off: 0, solid: 1, slow blink: 2, fast blink: 3";
 CM_ SG_ 120 VEHICLE_ACC_X "Vehicle acceleration of X-axis wrt. NED frame.";
 CM_ SG_ 120 VEHICLE_ACC_Y "Vehicle acceleration of Y-axis wrt. NED frame.";
-CM_ SG_ 120 BRAKE_PRESSURE "10 bits, the top 2 in byte 3: the 8 bit version wrapped under firm braking. ~152 with the brake released";
+CM_ SG_ 120 BRAKE_PRESSURE "10 bits, the top 2 in byte 3: the 8 bit version wrapped under firm braking. ~152 with the brake released. The driver's pedal only: it stays at ~152 while the DSC brakes for cruise (542 BRAKE_ACTIVE)";
 CM_ SG_ 157 CAN_OFF "Disengage Cruise if enabled, if already disabled  TURN it OFF ";
 CM_ SG_ 552 MORE_GEAR "";
 CM_ SG_ 552 GEAR "0 Shifting, 1 P, 2 R, 3 N, 4 D";
 CM_ SG_ 552 GEAR_BOX "0 P, 14 R, 1 though 6 D for speeds, 15 Shift";
 CM_ SG_ 540 HANDS_ON_STEER_WARN "0 no warning, b warning";
 CM_ SG_ 540 DISTANCE_SETTING "Radar distance 0: disabled, 1: 4 bars, 2: 3 bars, 3: 2 bars, 4: 1 bar";
-CM_ SG_ 1143 REAR_CT_ALERT "Rear Cross Traffic Alert";
+CM_ SG_ 1143 REAR_CT_ALERT "Rear Cross Traffic Alert. In reverse, both mirror lights: byte 2 0xDA and 0x8A in turn (bits 7 and 3 held, 6 and 4 flashing) while LEFT_BS_STATUS and RIGHT_BS_STATUS stay 0 (2022 CX-5, one event). Which bits are left and right is not known";
 CM_ SG_ 514 CHECKSUM "0x93 minus the bytes of RPM (13 bits), SPEED and PEDAL_GAS (10 bits); the bits outside those signals are not summed";
 CM_ SG_ 514 PEDAL_GAS "Accelerator pedal position, 100 % (raw 1000) at the pedal stop. The two bits below it are not part of the value: they stay 0 and the byte 7 checksum leaves them out";
 CM_ SG_ 1056 DISTANCE_COUNTER "Distance driven, 0.2 m per count, wraps from 255 to 0. Still while stopped. Together with FUEL_USED_COUNTER it reproduces the cluster trip average to ~0.1 mpg";
@@ -825,9 +825,12 @@ CM_ SG_ 540 NEW_SIGNAL_8 "Always 1";
 CM_ SG_ 540 NEW_SIGNAL_3 "High beam request, copied from CAM_LANEINFO BIT2";
 CM_ SG_ 121 HOLD_STATE "Standstill hold: 1 init, 2 idle, 3 holding, 5 releasing. 0 on bodies without the hold";
 CM_ SG_ 552 BRAKE_HOLD "Auto Hold is holding the car";
-CM_ SG_ 543 BRAKE_REQUEST "The PCM asks the DSC to brake for cruise";
-CM_ SG_ 543 ACCEL_REQUEST "The acceleration request the PCM forwards to the DSC";
-CM_ SG_ 542 BRAKE_ACTIVE "The DSC is braking for the cruise request";
+CM_ SG_ 543 BRAKE_REQUEST "The PCM asks the DSC to brake for cruise, when engine braking may not give ACCEL_REQUEST. Not a fixed threshold: on half the time at about -0.9 m/s^2 under 20 km/h, -0.5 at 40-60 km/h, -0.3 over 80 km/h, and it holds until the request is back near 0. The DSC brakes (BRAKE_ACTIVE) for about half of it: a downhill glide can hold it with no braking at all (2022 CX-5, 177 segments)";
+CM_ SG_ 543 ACCEL_REQUEST "The acceleration request the PCM forwards to the DSC: the accepted CRZ_INFO ACCEL_CMD while cruise drives. Off a command (cruise off, or the gas pressed) it tracks the car's acceleration slowly, rising at about 0.3 m/s^3 and falling fast";
+CM_ SG_ 542 BRAKE_ACTIVE "The DSC is braking for the cruise request. Switches with 1045 TRACTION.BRAKE, and the brake light bit (1086 BRAKE_LIGHTS) follows. The brakes add typically 0.4-0.5 m/s^2 of deceleration to engine braking, up to 2.9 (accelerometer against the 0.5 s before, 138 runs). No field on buses 0-2 gives its pressure or torque: every 4-16 bit field of every message was searched";
+CM_ SG_ 1086 BRAKE_LIGHTS "Likely the brake lights (the lamps themselves unchecked): on for 99% of DSC braking for cruise and of TRACTION.BRAKE, 93% of the brake pedal, 0.2% otherwise (2022 CX-5)";
+CM_ SG_ 118 NEW_SIGNAL_2 "A second longitudinal acceleration: follows 120 VEHICLE_ACC_X (r 0.99), about 101 per m/s^2 with 0 near 1984 (a fit, not a known scale)";
+CM_ BO_ 512 "Three signed 16-bit values, bytes 0-1, 2-3 and 4-5 big-endian about 0x8000, a counter in the low nibble of byte 6, likely a checksum in byte 7. Bytes 0-1 and 4-5 climb with the drive force (+400 to +650 at +2.7 m/s^2), all three step in what look like gear changes while coasting or braking, and sit fixed at a stop. Likely powertrain torque, not brake effort (a hypothesis)";
 CM_ BO_ 1900 "Radar diagnostic responses (requests go to 0x764). Single frame replies only";
 VAL_ 552 GEAR 1 "P" 2 "R" 3 "N" 4 "D" ;
 VAL_ 121 HOLD_STATE 1 "INIT" 2 "IDLE" 3 "HOLDING" 5 "RELEASING" ;

@@ -305,7 +305,8 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
     self.assertEqual(bytes.fromhex("01FFE3FFC000005D"), crz_info_dat())
 
   def test_standby_shape_strict(self):
-    # anything else is decoded as a command, here raw 8190, and blocked even with controls
+    # anything else is decoded as a command and blocked out of the limits even with controls, unless it's no command:
+    # raw 8190, cruise off, no stop or unlatch bits, a valid checksum
     self.safety.set_controls_allowed(True)
     standby = crz_info_dat(set_allowed=True, armed=True, ctr=5)
     self.assertTrue(self._tx(self._crz_info_msg(standby)))
@@ -331,7 +332,34 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
       with self.subTest(dat=dat.hex()):
         accel_raw = ((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5)
         command_allowed = -3584 <= accel_raw - 4096 <= 2048
-        self.assertEqual(command_allowed, self._tx(self._crz_info_msg(dat)))
+        no_command = (accel_raw == 8190 and not dat[4] & 0x02 and not dat[5] & 0x04 and not dat[6] & 0x50 and
+                      dat[7] == crz_info_inverted_sum(dat))
+        self.assertEqual(command_allowed or no_command, self._tx(self._crz_info_msg(dat)))
+
+  def test_no_command_sentinel(self):
+    # the radar's AEB pulse as logged (status 0x8D, bits 44 and 53), ACCEL_CMD raw 8190 with cruise off: no command,
+    # so allowed whatever controls_allowed is
+    pulse = [bytes.fromhex("8dffe3ffc4902f0e"), bytes.fromhex("8dffe3ffc0902021"), bytes.fromhex("8dffe3ffc0802d24")]
+    for bus, controls_allowed, dat in itertools.product(self.RADAR_BUSES, (True, False), pulse):
+      with self.subTest(bus=bus, controls_allowed=controls_allowed, dat=dat.hex()):
+        self.safety.set_controls_allowed(controls_allowed)
+        self.assertTrue(self._tx(self._crz_info_msg(dat, bus)))
+
+    self.safety.set_controls_allowed(True)
+    for name, change in (("cruise on", lambda d: d.__setitem__(4, d[4] | 0x02)),
+                         ("STOPPING", lambda d: d.__setitem__(5, d[5] | 0x04)),
+                         ("STOPPING_2", lambda d: d.__setitem__(6, d[6] | 0x10)),
+                         ("RESUME_UNLATCHING", lambda d: d.__setitem__(6, d[6] | 0x40)),
+                         ("raw 8189", lambda d: d.__setitem__(4, (d[4] & 0x1F) | (5 << 5)))):
+      with self.subTest(name=name):
+        dat = bytearray(pulse[0])
+        change(dat)
+        dat[7] = crz_info_inverted_sum(dat)
+        self.assertFalse(self._tx(self._crz_info_msg(dat)))
+    with self.subTest(name="bad checksum"):
+      dat = bytearray(pulse[0])
+      dat[7] ^= 0x01
+      self.assertFalse(self._tx(self._crz_info_msg(dat)))
 
   def test_crz_ctrl(self):
     for bus in self.RADAR_BUSES:

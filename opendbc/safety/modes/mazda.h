@@ -139,6 +139,23 @@ static bool mazda_crz_info_standby(const CANPacket_t *msg) {
          ((msg->data[5] & 0x7FU) == 0U) && ((msg->data[6] & 0xF0U) == 0U) && checksum_valid;
 }
 
+// ACCEL_CMD raw 8190 is no command, not +4.0 m/s^2 as the field's scaling reads it: the radar sends it in every frame
+// while cruise isn't engaged (32,129 of 32,129 in routes 46 and 61 and a logged AEB event) and never while it is (41,618
+// frames, -1.09 to +1.91 m/s^2). A frame with it, cruise off, no stop or unlatch bits and a valid checksum asks for no
+// acceleration, whatever else it carries: the radar's own AEB pulse in that event had status 0x8D and bits 44 and 53
+static bool mazda_crz_info_no_command(const CANPacket_t *msg) {
+  uint32_t sum = 0U;
+  for (int i = 0; i < 7; i++) {
+    sum += msg->data[i];
+  }
+  bool checksum_valid = msg->data[7] == (0xFFU - (sum & 0xFFU));
+  uint32_t accel_raw = ((msg->data[2] & 0x03U) << 11) | ((uint32_t)msg->data[3] << 3) | ((uint32_t)msg->data[4] >> 5);
+  bool acc_active = GET_BIT(msg, 33U);
+  // STOPPING (byte 5 0x04), STOPPING_2 (byte 6 0x10) and RESUME_UNLATCHING (byte 6 0x40) hold or release the car
+  bool stop_bits = ((msg->data[5] & 0x04U) != 0U) || ((msg->data[6] & 0x50U) != 0U);
+  return (accel_raw == 8190U) && !acc_active && !stop_bits && checksum_valid;
+}
+
 // the radar's static and track msgs with nothing in view. Tracks have a counter in the low nibble of byte 7
 static bool mazda_radar_frame_valid(const CANPacket_t *msg) {
   static const uint8_t MAZDA_RADAR_FRAMES[7][8] = {
@@ -213,7 +230,7 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
   // the msgs below are only allowed with openpilot longitudinal, on the bus they are listed for.
   // The radar's msgs go to bus 0 and bus 2 alike, the panda doesn't forward what it sends
   if (msg->addr == MAZDA_CRZ_INFO) {
-    if (!mazda_crz_info_standby(msg)) {
+    if (!mazda_crz_info_standby(msg) && !mazda_crz_info_no_command(msg)) {
       uint32_t accel_raw = ((msg->data[2] & 0x03U) << 11) | ((uint32_t)msg->data[3] << 3) | ((uint32_t)msg->data[4] >> 5);
       bool acc_active = GET_BIT(msg, 33U);
       bool violation = longitudinal_accel_checks(from_offset(accel_raw, 4096), MAZDA_LONG_LIMITS);

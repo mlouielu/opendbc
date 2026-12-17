@@ -200,8 +200,7 @@ class CarController(CarControllerBase):
     # developer only: never in stock+OP, only with the radar silenced and openpilot sending its standby frames
     replay_allowed = (actions.frames_on and not CC.enabled and not CS.out.cruiseState.enabled and
                       CS.out.vEgo <= REPLAY_MAX_SPEED and not CS.out.gasPressed)
-    self.aeb_replay.update(self.aeb_replay_enabled, replay_allowed, CS.cancel_button,
-                           self.aeb_replay_index)
+    self.aeb_replay.update(self.aeb_replay_enabled, replay_allowed, CS.cancel_button)
 
     self.crz_ctrl_replay.update(self.crz_ctrl_replay_request,
                                 self.aeb_replay_enabled and replay_allowed and not self.aeb_replay.active)

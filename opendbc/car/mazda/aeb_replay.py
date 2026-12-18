@@ -255,10 +255,14 @@ CRZ_CTRL_COMBOS = (
   CrzCtrlCombo("cam b42 alone", 5.0, cam_flags=1 << 42, cam_clear=CAM_NIBBLE_52),
   CrzCtrlCombo("cam b52-55 alone", 5.0, cam_flags=CAM_NIBBLE_52, cam_clear=1 << 42),
 )
-# what CANCEL plays in turn while moving (MazdaCancelMoving): the lane departure warning, which the car only shows at
-# speed. CAM_LANEINFO only: never CRZ_INFO or CRZ_CTRL, so nothing that brakes or ends the cruise
+# what CANCEL plays in turn while moving (MazdaCancelMoving): the CAM_LANEINFO bits the car may only act on at speed
+# and with the radar alive, which reads CAM_LANEINFO. Never CRZ_INFO or CRZ_CTRL, so nothing that brakes or ends the
+# cruise. The camera fault and blinded ones last: they may make the radar treat the camera as down (SBS reduced, MRCC
+# off), in routes 80 and 81 until a restart
 MOVING_COMBOS = tuple(c for name in ("cam LDW left + buzzer", "cam LDW right + buzzer", "cam LDW left alone",
-                                     "cam LDW right alone", "cam buzzer alone (b56)")
+                                     "cam LDW right alone", "cam buzzer alone (b56)", "cam b59 alone",
+                                     "cam b51-49 = 7", "cam b25", "cam b26", "cam b27", "cam b61",
+                                     "cam LAS fault (b40)", "cam blinded (b42, b52-55)")
                       for c in CRZ_CTRL_COMBOS if c.name == name)
 CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
 CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3
@@ -282,6 +286,7 @@ class CrzCtrlReplay:
   def __init__(self):
     self.combo: CrzCtrlCombo | None = None  # going out
     self.cycles_left = 0
+    self.moving = False  # started by CANCEL while moving
     self.last_seq: int | None = None
     self.played = 0
 
@@ -289,12 +294,16 @@ class CrzCtrlReplay:
   def active(self) -> bool:
     return self.combo is not None
 
-  def update(self, request: tuple[int, int] | None, allowed: bool, cam_allowed: bool | None = None) -> None:
+  def update(self, request: tuple[int, int] | None, allowed: bool, cam_allowed: bool | None = None,
+             moving_allowed: bool = False) -> None:
     """Every control frame. allowed: as the AEB replay, and that replay not under way. cam_allowed: for a combination
-    on CAM_LANEINFO only, which openpilot sends whoever has the radar's msgs (default: as allowed)"""
+    on CAM_LANEINFO only, which openpilot sends whoever has the radar's msgs (default: as allowed). moving_allowed: for
+    one CANCEL started while moving; a tap never gets it"""
     cam_allowed = allowed if cam_allowed is None else cam_allowed
-    if self.combo is not None and not (allowed if self.combo.on_crz_ctrl else cam_allowed):
-      self.combo = None
+    if self.combo is not None:
+      keep = allowed if self.combo.on_crz_ctrl else (moving_allowed if self.moving else cam_allowed)
+      if not keep:
+        self.combo = None
     if request is None:
       return
     seq, index = request
@@ -306,8 +315,10 @@ class CrzCtrlReplay:
       if allowed if combo.on_crz_ctrl else cam_allowed:
         self.play(combo)
 
-  def play(self, combo: CrzCtrlCombo) -> None:
+  def play(self, combo: CrzCtrlCombo, moving: bool = False) -> None:
+    """moving: started by CANCEL while moving, and kept going on moving_allowed"""
     self.combo = combo
+    self.moving = moving
     self.cycles_left = max(round(combo.seconds * 50), 1)  # 50 Hz cycles
     self.played += 1
 

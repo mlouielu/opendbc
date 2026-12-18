@@ -210,16 +210,19 @@ class CarController(CarControllerBase):
     moving = self.cancel_moving_enabled
     self.aeb_replay.update(self.aeb_replay_enabled and not moving, replay_allowed, CS.cancel_button)
 
-    # CAM_LANEINFO goes out whoever has the radar's msgs: its combinations parked with the radar alive too, and while
-    # moving with openpilot not engaged (the driver on the gas, without cruise)
-    cam_allowed = not CC.enabled and (moving or (self.aeb_replay_enabled and CS.out.vEgo <= REPLAY_MAX_SPEED and
-                                                 not CS.out.gasPressed))
+    # CAM_LANEINFO goes out whoever has the radar's msgs: its combinations tapped parked with the radar alive too, and
+    # CANCEL's while moving with openpilot not engaged (the driver on the gas, without cruise). A tap is never allowed
+    # moving: only CANCEL plays then
+    cam_allowed = (not CC.enabled and self.aeb_replay_enabled and CS.out.vEgo <= REPLAY_MAX_SPEED and
+                   not CS.out.gasPressed)
+    moving_allowed = moving and not CC.enabled
     self.crz_ctrl_replay.update(self.crz_ctrl_replay_request,
-                                self.aeb_replay_enabled and replay_allowed and not self.aeb_replay.active, cam_allowed)
+                                self.aeb_replay_enabled and replay_allowed and not self.aeb_replay.active, cam_allowed,
+                                moving_allowed)
     cancel_pressed = CS.cancel_button and not self.cancel_prev
     self.cancel_prev = CS.cancel_button
-    if moving and cancel_pressed and cam_allowed and not self.crz_ctrl_replay.active:
-      self.crz_ctrl_replay.play(MOVING_COMBOS[self.moving_index])
+    if cancel_pressed and moving_allowed and not self.crz_ctrl_replay.active:
+      self.crz_ctrl_replay.play(MOVING_COMBOS[self.moving_index], moving=True)
       self.moving_index = (self.moving_index + 1) % len(MOVING_COMBOS)
     if self.frame % 2 == 0:
       self.crz_ctrl_replay.next_cycle()

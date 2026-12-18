@@ -290,6 +290,23 @@ class TestCrzCtrlCombos(unittest.TestCase):
     replay.update((2, 4), False)
     self.assertFalse(replay.active)
 
+  def test_only_cancel_plays_while_moving(self):
+    cam = next(i for i, c in enumerate(CRZ_CTRL_COMBOS) if c.cam_flags)
+    # a tap: parked only, never on the moving permission
+    replay = CrzCtrlReplay()
+    replay.update((1, cam), False, False, True)
+    self.assertFalse(replay.active)
+    replay.update((2, cam), False, True, False)
+    self.assertTrue(replay.active)
+    replay.update((2, cam), False, False, True)  # driving off: it stops
+    self.assertFalse(replay.active)
+    # CANCEL while moving: kept on the moving permission, ended without it
+    replay.play(MOVING_COMBOS[0], moving=True)
+    replay.update(None, False, False, True)
+    self.assertTrue(replay.active)
+    replay.update(None, False, False, False)  # openpilot engaged
+    self.assertFalse(replay.active)
+
   def test_camera_combos_play_where_only_the_camera_side_is_allowed(self):
     cam = next(i for i, c in enumerate(CRZ_CTRL_COMBOS) if c.cam_flags)
     crz = next(i for i, c in enumerate(CRZ_CTRL_COMBOS) if c.on_crz_ctrl)
@@ -301,11 +318,14 @@ class TestCrzCtrlCombos(unittest.TestCase):
     replay.update((2, cam), False, False)
     self.assertFalse(replay.active)
 
-  def test_moving_combos_are_lane_departure_on_cam_laneinfo_only(self):
-    self.assertEqual(5, len(MOVING_COMBOS))
+  def test_moving_combos_are_on_cam_laneinfo_only(self):
+    self.assertEqual(13, len(MOVING_COMBOS))
     for combo in MOVING_COMBOS:
       self.assertFalse(combo.on_crz_ctrl, combo.name)  # nothing on CRZ_CTRL, let alone CRZ_INFO
-      self.assertTrue(combo.cam_flags & (0b111 << 56), combo.name)
+      self.assertTrue(combo.cam_flags, combo.name)
+      self.assertFalse((combo.cam_flags | combo.cam_clear) & (1 << 6), combo.name)  # never the high beam request
+    self.assertTrue(MOVING_COMBOS[0].cam_flags & (0b111 << 56))  # the lane departure warning first
+    self.assertEqual(["cam LAS fault (b40)", "cam blinded (b42, b52-55)"], [c.name for c in MOVING_COMBOS[-2:]])
     replay = CrzCtrlReplay()
     replay.play(MOVING_COMBOS[0])
     for _ in range(round(MOVING_COMBOS[0].seconds * 50)):

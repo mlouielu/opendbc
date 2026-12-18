@@ -68,13 +68,13 @@ def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool)
   # buzzer, HANDS_ON_STEER_WARN) and the bits not yet understood too. openpilot only adds its steer required ones
   values = dict(cam_msg)
   if steer_required:
-    # what the camera does with these, 2022 CX-5 (commaCarSegments and the car's own drives): HANDS_ON_STEER_WARN (bit
-    # 56) only ever with LDW_WARN_LL or LDW_WARN_RL, for 1.1 s, so likely the LDWS buzzer; HANDS_WARN_3_BITS is 5 in 7
-    # logs for ~1.6 s at 48-116 km/h; HANDS_ON_STEER_WARN_2 never set. None is confirmed as a steering warning on the
-    # cluster: TODO: test each alone, parked (the CRZ_CTRL button's "cam" combinations)
+    # what the camera does with these, 2022 CX-5 (commaCarSegments and the car's own drives): HANDS_WARN_3_BITS is 5 in
+    # 7 logs for ~1.6 s at 48-116 km/h; HANDS_ON_STEER_WARN_2 never set. Neither is confirmed as a steering warning on
+    # the cluster: TODO: test each alone, parked (the CRZ_CTRL button's "cam" combinations). HANDS_ON_STEER_WARN (bit
+    # 56) isn't set: the camera only ever sets it with LDW_WARN_LL or LDW_WARN_RL, for 1.1 s, so it is the lane
+    # departure warning's (likely the LDWS buzzer), not a steering warning
     values.update({
       "HANDS_WARN_3_BITS": 0b111,
-      "HANDS_ON_STEER_WARN": 1,
       "HANDS_ON_STEER_WARN_2": 1,
     })
   return packer.make_can_msg("CAM_LANEINFO", 0, values)

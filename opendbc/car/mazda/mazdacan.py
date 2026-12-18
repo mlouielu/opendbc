@@ -64,19 +64,16 @@ def create_steering_control(packer, CP, frame, apply_torque, lkas):
 
 def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool):
   # the camera's msg as it sent it, which the panda keeps from the car: the cluster reads its LAS fault (ERR_BIT),
-  # blinded state (NO_VALID_DATA and bits 52-55) and the bits not yet understood too. Only these are openpilot's
+  # blinded state (NO_VALID_DATA and bits 52-55), lane departure warning (LDW_WARN_LL / LDW_WARN_RL with the LDWS
+  # buzzer, HANDS_ON_STEER_WARN) and the bits not yet understood too. openpilot only adds its steer required ones
   values = dict(cam_msg)
-  values.update({
+  if steer_required:
     # TODO: what's the difference between all these? do we need to send all?
-    "HANDS_WARN_3_BITS": 0b111 if steer_required else 0,
-    "HANDS_ON_STEER_WARN": steer_required,
-    "HANDS_ON_STEER_WARN_2": steer_required,
-
-    # TODO: right lane works, left doesn't
-    # TODO: need to do something about L/R
-    "LDW_WARN_LL": 0,
-    "LDW_WARN_RL": 0,
-  })
+    values.update({
+      "HANDS_WARN_3_BITS": 0b111,
+      "HANDS_ON_STEER_WARN": 1,
+      "HANDS_ON_STEER_WARN_2": 1,
+    })
   return packer.make_can_msg("CAM_LANEINFO", 0, values)
 
 

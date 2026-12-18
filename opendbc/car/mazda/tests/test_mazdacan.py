@@ -100,8 +100,9 @@ class TestRadarFrames(unittest.TestCase):
 
 class TestAlertCommand(unittest.TestCase):
   # the camera's CAM_LANEINFO (2022 CX-5): LAS standby, lanes hollow; LAS fault and blinded (route 86, frost);
-  # bits 25-27 and 61, which the old copy dropped
-  CAMERA = ("4201000000001060", "030000000005F060", "0201000E00000020", "0201000000000020")
+  # bits 25-27 and 61, which the old copy dropped; lane departure left and right with the LDWS buzzer
+  CAMERA = ("4201000000001060", "030000000005F060", "0201000E00000020", "0201000000000020", "4201000000001063",
+            "4201000000001065")
   HANDS = (0b111 << 49) | (1 << 56) | (1 << 59)  # HANDS_WARN_3_BITS, HANDS_ON_STEER_WARN, HANDS_ON_STEER_WARN_2
 
   def setUp(self):

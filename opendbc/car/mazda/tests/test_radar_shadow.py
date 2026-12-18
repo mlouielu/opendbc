@@ -154,7 +154,8 @@ class TestRadarShadow(unittest.TestCase):
     for f in range(start, start + frames):
       stock = radar(radar_accel, f // 2) if f % 2 == 0 else None
       dat = shadow.update(kw.get("enabled", True), kw.get("allowed", True), stock, plan, v_ego, kw.get("standstill", False),
-                          kw.get("body_hold", False), a_ego=kw.get("a_ego"), gas_pressed=kw.get("gas_pressed", False))
+                          kw.get("body_hold", False), a_ego=kw.get("a_ego"), gas_pressed=kw.get("gas_pressed", False),
+                          stopping=kw.get("stopping", False))
       if dat is not None:
         out.append((f, dat))
     return shadow, out
@@ -302,13 +303,39 @@ class TestRadarShadow(unittest.TestCase):
     _, out = self.run_shadow(300, plan=0.8, shadow=shadow, start=400, **held)
     self.assertLessEqual(max(crz_info_accel(d) for _, d in out), -0.5 + RAW)
 
+  def test_holds_a_stop_the_radar_doesnt_make(self):
+    # drives 88 and 89: a stop sign, the radar wants to go. The command alone held 2.5 to 3 s: the stop bits go out
+    _, out = self.run_shadow(400, plan=-1.0, radar_accel=1.9, v_ego=0., standstill=True)
+    for _, d in out:
+      self.assertTrue(d[5] & 0x04 and d[6] & 0x10)  # STOPPING and STOPPING_2
+      self.assertFalse(d[6] & 0x40)
+      self.assertEqual(crz_info_inverted_sum(d), d[7])
+      self.assertLessEqual(crz_info_accel(d), 0.)
+    self.assertAlmostEqual(-1.0, crz_info_accel(out[-1][1]), delta=RAW)
+
+  def test_stop_bits_from_the_planners_stopping_state(self):
+    # still rolling, as openpilot-only mode sends them
+    _, out = self.run_shadow(50, plan=-0.5, radar_accel=1.9, v_ego=1., stopping=True)
+    self.assertTrue(all(d[5] & 0x04 and d[6] & 0x10 for _, d in out))
+    _, out = self.run_shadow(50, plan=-0.5, radar_accel=1.9, v_ego=1.)
+    self.assertFalse(any(crz_info_stop_bits(d) for _, d in out))
+
+  def test_the_body_takes_the_hold_from_the_stop_bits(self):
+    stopped = dict(radar_accel=1.9, v_ego=0., standstill=True)
+    shadow, _ = self.run_shadow(400, plan=-1.0, **stopped)
+    # the body holds: as the radar does, no stop bits and its relaxed command
+    _, out = self.run_shadow(100, plan=-1.0, shadow=shadow, start=400, body_hold=True, **stopped)
+    self.assertFalse(any(crz_info_stop_bits(d) for _, d in out[2:]))
+    self.assertAlmostEqual(BODY_HOLD_ACCEL, crz_info_accel(out[-1][1]), delta=RAW)
+
   def test_launches_from_a_stop_the_body_never_held(self):
-    # no lead: the radar wants to go, openpilot held the stop with its command alone
+    # no lead: the radar wants to go, openpilot holds the stop with its stop bits and the body hasn't taken it yet
     stopped = dict(radar_accel=1.5, v_ego=0., standstill=True)
     shadow, out = self.run_shadow(200, plan=-1.0, **stopped)
     self.assertAlmostEqual(-1.0, crz_info_accel(out[-1][1]), delta=RAW)
     _, out = self.run_shadow(300, plan=0.8, shadow=shadow, start=200, **stopped)
     self.assertFalse(any(d[6] & 0x40 for _, d in out))  # nothing to unlatch
+    self.assertFalse(any(crz_info_stop_bits(d) for _, d in out[20:]))  # released within 0.2 s
     self.assertGreater(crz_info_accel(out[-1][1]), 0.7)
     accels = [crz_info_accel(d) for _, d in out]
     self.assertLessEqual(max(b - a for a, b in zip(accels, accels[1:], strict=False)), STEP + RAW)  # no step up

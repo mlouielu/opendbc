@@ -29,6 +29,13 @@ What goes in the copy:
   (longcontrol.py) from a standstill: the plan must ask to go for LAUNCH_INTENT_COUNT, a body-held stop is released
   by one pulse, and the command ramps up from the hold. The radar's frames with stop bits are still never copied:
   while it holds a stop itself, it alone launches.
+- Stopping, as the radar does it, where openpilot stops and the radar doesn't (a stop sign, or a lead that was
+  already standing, which the radar keeps among its stationary objects). The command alone doesn't hold the car:
+  drives 88 and 89 (88 at 68.4 and 201.7 s, 89 at 85.0 and 137.6 s), copies at -1.00 without stop bits, the DSC let
+  go 2.5 to 3 s after the stop and the car crept on, while the radar's own stop (89 at 272.9 s, its STOPPING bit) was
+  held by the body 4 s in. So the copy carries the owned command's stop bits (longcontrol.py, as openpilot-only mode
+  sends them) until the body has the hold, and then its relaxed command. Unverified: the radar's own frame, without
+  stop bits, still wins a cycle now and then.
 - Hysteresis on that switch, Liberzon, Switching in Systems and Control (2003): priority is taken below
   BRAKE_PRIORITY_ON and given back above BRAKE_PRIORITY_OFF, so a radar command sitting at the threshold doesn't chatter.
 - Bumpless transfer, Hanus, Kinnaert & Henrotte, Automatica 23(6), 1987: the command starts from the one the
@@ -81,6 +88,15 @@ def crz_info_accel(dat: bytes) -> float:
 def crz_info_stop_bits(dat: bytes) -> bool:
   """STOPPING (bit 42), STOPPING_2 (bit 52) or RESUME_UNLATCHING (bit 54)"""
   return bool(dat[5] & 0x04 or dat[6] & 0x50)
+
+
+def crz_info_stop(dat: bytes) -> bytes:
+  """The frame with STOPPING (bit 42) and STOPPING_2 (bit 52) set"""
+  dat = bytearray(dat)
+  dat[5] |= 0x04
+  dat[6] |= 0x10
+  dat[7] = crz_info_inverted_sum(dat)
+  return bytes(dat)
 
 
 def crz_info_unlatch(dat: bytes) -> bytes:
@@ -151,6 +167,7 @@ class RadarShadow:
     self.shaper = LongControl()  # the plan shaped as when openpilot owns the radar; of its stop logic, the launch only
     self.plan = 0.
     self.unlatch = False  # the launch's RESUME_UNLATCHING pulse is playing
+    self.stop_bits = False  # stopping or stopped until the body has the hold: STOPPING and STOPPING_2
     self.radar_accel = 0.
     self.sent = 0
     self.after_gas = False  # the gas was pressed since the last copy: the next takeover starts from the car's accel
@@ -170,6 +187,7 @@ class RadarShadow:
   def stop(self) -> None:
     self.active = False
     self.unlatch = False
+    self.stop_bits = False
     self.ownership.reset()
 
   def observe(self, accel_requests: list[float], standstill: bool) -> None:
@@ -178,26 +196,26 @@ class RadarShadow:
       for a in accel_requests:
         self.ownership.observe(a)
 
-  def _shape(self, plan: float, v_ego: float, standstill: bool, body_hold: bool) -> float:
-    # never its stop bits: the car is held by the command alone until the body takes the hold, and a frame of the
-    # radar's with them isn't copied at all
-    cmd = self.shaper.update(True, True, plan, False, standstill, False, body_hold, v_ego)
+  def _shape(self, plan: float, stopping: bool, v_ego: float, standstill: bool, body_hold: bool) -> float:
+    cmd = self.shaper.update(True, True, plan, stopping, standstill, False, body_hold, v_ego)
     self.unlatch = cmd.resume_unlatching
+    self.stop_bits = cmd.stopping
     return cmd.accel
 
   def update(self, enabled: bool, allowed: bool, stock_frame: bytes | None, plan: float, v_ego: float,
              standstill: bool, body_hold: bool = False, a_ego: float | None = None,
-             gas_pressed: bool = False) -> bytes | None:
+             gas_pressed: bool = False, stopping: bool = False) -> bytes | None:
     """One control frame. stock_frame: the radar's CRZ_INFO received this frame, None when none came. plan: the
     acceleration openpilot asks for. body_hold: EPB or Auto Hold holds the car. a_ego: the car's acceleration, where
-    the first copy after the gas starts. Returns the copy to send on bus 0 now, or None"""
+    the first copy after the gas starts. stopping: the planner is in its stopping state. Returns the copy to send on
+    bus 0 now, or None"""
     if gas_pressed:
       self.after_gas = True
     if not (enabled and allowed):
       self.stop()
       return None
     if self.active:
-      self.plan = self._shape(plan, v_ego, standstill, body_hold)
+      self.plan = self._shape(plan, stopping, v_ego, standstill, body_hold)
     if stock_frame is None:
       return None
 
@@ -213,7 +231,7 @@ class RadarShadow:
       self.shaper.reset()
       self.shaper.last_accel = start
       self.arbiter.reset(start)
-      self.plan = self._shape(plan, v_ego, standstill, body_hold)
+      self.plan = self._shape(plan, stopping, v_ego, standstill, body_hold)
 
     last = self.arbiter.accel
     accel = self.arbiter.update(radar_accel, self.plan, standstill)
@@ -224,6 +242,8 @@ class RadarShadow:
       return None
     if self.unlatch:
       dat = crz_info_unlatch(dat)
+    elif self.stop_bits:
+      dat = crz_info_stop(dat)
     self.arbiter.accel = crz_info_accel(dat)  # as sent, to the bit
     self.ownership.cycle(self.arbiter.accel, radar_accel)
     self.active = True

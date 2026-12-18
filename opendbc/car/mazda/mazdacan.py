@@ -164,11 +164,23 @@ def create_crz_info(packer, bus: int, counter: int, engaged: bool, armed: bool, 
 
 
 def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: bool, distance_bars: int,
-                    lead_distance: int, high_beam: bool, hands_on_warning: bool):
-  """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest"""
+                    lead_distance: int, cam_laneinfo: dict | None, hands_on_warning: bool):
+  """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest.
+  cam_laneinfo: the camera's CAM_LANEINFO, None before one came"""
+  # the radar relays the camera's LAS state (bits 1-0), lane lines (bits 10-8) and HBC lamp (bits 14-13) to the
+  # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Without
+  # the camera's msg, its usual standby: LAS 2, lanes 1
+  if cam_laneinfo is None:
+    cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_LINES": 1, "BIT2": 0, "NO_ERR_BIT": 0}
+  lanes = int(cam_laneinfo["LANE_LINES"])
   values = {
-    "MSG_1_INV": 1,
-    "MSG_1_INV_COPY": 1,
+    "MSG_1": cam_laneinfo["LINE_VISIBLE"],
+    "MSG_1_INV": cam_laneinfo["LINE_NOT_VISIBLE"],
+    "MSG_1_INV_COPY": lanes & 1,
+    "MSG_1_COPY": (lanes >> 1) & 1,
+    "NEW_SIGNAL_6": (lanes >> 2) & 1,
+    "NEW_SIGNAL_3": cam_laneinfo["BIT2"],
+    "NO_ERR_BIT": cam_laneinfo["NO_ERR_BIT"],
     "NEW_SIGNAL_8": 1,
     "CRZ_ACTIVE": engaged,
     "CRZ_AVAILABLE": engaged or armed,
@@ -177,9 +189,7 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
     "ACC_ACTIVE_2": engaged and not body_holding,
     "RADAR_HAS_LEAD": lead_distance > 0,
     "RADAR_LEAD_RELATIVE_DISTANCE": lead_distance,
-    # the radar relays the camera's auto high beam request to the body
-    "NEW_SIGNAL_3": high_beam,
-    # and mirrors the hands on wheel warning for the cluster
+    # the radar mirrors the hands on wheel warning for the cluster
     "HANDS_OFF_STEERING": hands_on_warning,
     "HANDS_ON_STEER_WARN": 9 if hands_on_warning else 0,
   }

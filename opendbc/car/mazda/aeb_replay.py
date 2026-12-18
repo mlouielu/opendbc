@@ -149,30 +149,53 @@ def aeb_radar_msgs(msgs: list, row: int, counter: int) -> list:
   return out
 
 
-# CRZ_CTRL byte 5 and code (byte 6's low three bits), as the radar sends them, and how long it held each (the median
-# run). From mazda_aeb/crz_ctrl_scan.py over 3,093 commaCarSegments logs (51.5 h) and the 2022 CX-5's own drives;
-# 0x04 and 0x01 with code 0, once each at a log's start, left out. What each went with is what the logs show, not a
-# documented meaning
+@dataclass(frozen=True)
+class CrzCtrlCombo:
+  """A CRZ_CTRL display combination: DISPLAY_MSG (byte 5 bits 6-3), DISPLAY_CODE (byte 6 bits 3-0), HANDS_ON_STEER_WARN
+  (byte 7 bits 3-0) and other bits set, as an integer of the frame read little endian (bit n = byte n // 8, n % 8)"""
+  name: str
+  seconds: float
+  msg: int = 0
+  code: int = 0
+  hands: int = 0
+  flags: int = 0
+
+
+SBS_SCBS_OFF_BIT = 1 << 7          # b7: the radar's SBS/SCBS off, the cluster's lamp
+DISTANCE_BUTTON_ACK_BIT = 1 << 22  # b22: 0.3 s after a distance button press with cruise main on
+
+# A curated set for the cluster test, from mazda_aeb/find_display_events.py over 3,093 commaCarSegments logs and the
+# 2022 CX-5's own drives: what the radar sends together, and the parts of it alone, each held about as long as the
+# radar holds it. DISPLAY_CODE is 4 bits: the radar's stop-hold code is 14 (b51 + 6), never 6 alone. What each goes
+# with is what the logs show, not a documented meaning
 CRZ_CTRL_COMBOS = (
-  (0x38, 0, 5.0, "after cancel"),      # 411 runs: the 5 s after cruise ends
-  (0x00, 1, 5.0, "5 s, cruise on"),    # 263: mostly with cruise on
-  (0x00, 6, 5.0, "standstill hold"),   # 126: stopped behind a lead, cruise holding (7.5 s median, 5 s here)
-  (0x38, 1, 3.0, "both 5 s ones"),     # 13
-  (0x18, 7, 0.4, "collision warning"),  # 7: a closing target, cruise on or off; the logged AEB event's
-  (0x20, 2, 0.2, "cruise braking"),    # 3: cruise on, braking for a lead
-  (0x38, 6, 0.35, "hold, cancelled"),  # 3: stopped close behind a lead, cruise just ended
-  (0x58, 6, 0.6, "launch (CX-5)"),     # the 2022 CX-5's two green-light launches, never in the fleet
+  CrzCtrlCombo("hands-on 9 alone", 5.0, hands=9),                     # byte 7 alone: is it the warning?
+  CrzCtrlCombo("hands-on b56 only", 5.0, hands=1),                    # the radar only ever sends 0x00 or 0x09
+  CrzCtrlCombo("hands-on b59 only", 5.0, hands=8),
+  CrzCtrlCombo("hands-on stage 1", 5.0, msg=0, code=1, hands=9),      # 257 of 263 MSG 0/1 runs come with hands 9
+  CrzCtrlCombo("hands-on stage 2", 6.0, msg=0, code=14, hands=9),     # follows stage 1 every time, mostly stopped
+  CrzCtrlCombo("code 14 alone", 6.0, msg=0, code=14),
+  CrzCtrlCombo("stage 2, cruise ends", 0.4, msg=7, code=14, hands=9),
+  CrzCtrlCombo("lead moving off", 0.7, msg=11, code=14, hands=9),     # stopped in stage 2, a lead moving (61, 70)
+  CrzCtrlCombo("CRUISE CONTROL OFF", 3.0, msg=7, code=1),             # shown in route 79; chime?
+  CrzCtrlCombo("brake", 0.5, msg=4, code=2),                          # shown in route 79; chime?
+  CrzCtrlCombo("BRAKE!", 0.4, msg=3, code=7),                         # shown with a chime (routes 79, 82)
+  CrzCtrlCombo("SBS/SCBS off (b7)", 3.0, flags=SBS_SCBS_OFF_BIT),
+  CrzCtrlCombo("distance ack (b22)", 0.3, flags=DISTANCE_BUTTON_ACK_BIT),
 )
-CRZ_CTRL_BYTE5_MASK = 0x78  # bits 3 to 6, all byte 5 bits seen to change
-CRZ_CTRL_CODE_MASK = 0x07
+CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
+CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3
+CRZ_CTRL_HANDS_MASK = 0x0F  # HANDS_ON_STEER_WARN, byte 7 bits 0 to 3
 
 
-def combo_crz_ctrl(dat: bytes, byte5: int, code: int) -> bytes:
-  """openpilot's CRZ_CTRL with byte 5's bits 3 to 6 and the code set to a combination"""
+def combo_crz_ctrl(dat: bytes, combo: CrzCtrlCombo) -> bytes:
+  """openpilot's CRZ_CTRL with a combination's display msg, code and hands-on warning in place of its own, and its
+  flags set"""
   out = bytearray(dat)
-  out[5] = (out[5] & ~CRZ_CTRL_BYTE5_MASK & 0xFF) | byte5
-  out[6] = (out[6] & ~CRZ_CTRL_CODE_MASK & 0xFF) | code
-  return bytes(out)
+  out[5] = (out[5] & ~CRZ_CTRL_BYTE5_MASK & 0xFF) | (combo.msg << 3)
+  out[6] = (out[6] & ~CRZ_CTRL_CODE_MASK & 0xFF) | combo.code
+  out[7] = (out[7] & ~CRZ_CTRL_HANDS_MASK & 0xFF) | combo.hands
+  return (int.from_bytes(out, "little") | combo.flags).to_bytes(len(out), "little")
 
 
 class CrzCtrlReplay:
@@ -180,7 +203,7 @@ class CrzCtrlReplay:
   request (sequence, index) that changes with each press. Only CRZ_CTRL: CRZ_INFO is untouched. The first request
   seen is taken as already done, so one left from before doesn't play"""
   def __init__(self):
-    self.combo: tuple[int, int] | None = None  # (byte 5, code) going out
+    self.combo: CrzCtrlCombo | None = None  # going out
     self.cycles_left = 0
     self.last_seq: int | None = None
     self.played = 0
@@ -203,13 +226,12 @@ class CrzCtrlReplay:
       return
     self.last_seq = seq
     if allowed and not self.active and 0 <= index < len(CRZ_CTRL_COMBOS):
-      byte5, code, seconds, _ = CRZ_CTRL_COMBOS[index]
-      self.combo = (byte5, code)
-      self.cycles_left = max(round(seconds * 50), 1)  # CRZ cycles, 50 Hz
+      self.combo = CRZ_CTRL_COMBOS[index]
+      self.cycles_left = max(round(self.combo.seconds * 50), 1)  # CRZ cycles, 50 Hz
       self.played += 1
 
   def crz_ctrl(self, dat: bytes) -> bytes:
-    return dat if self.combo is None else combo_crz_ctrl(dat, *self.combo)
+    return dat if self.combo is None else combo_crz_ctrl(dat, self.combo)
 
   def next_cycle(self) -> None:
     """After each CRZ cycle sent"""

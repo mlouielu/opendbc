@@ -2,8 +2,8 @@ import unittest
 
 from opendbc.car.mazda.aeb_replay import (AEB_ABLATION_SUITE, AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS,
                                           AEB_TRACK_ONSET, AEB_TRACKS, CRZ_CTRL_COMBOS, REPLAY_COOLDOWN_FRAMES,
-                                          REPLAY_PRE_DELAY_FRAMES, AebReplay, CrzCtrlReplay, aeb_crz_ctrl,
-                                          aeb_crz_info, combo_crz_ctrl)
+                                          REPLAY_PRE_DELAY_FRAMES, AebReplay, CrzCtrlCombo, CrzCtrlReplay,
+                                          aeb_crz_ctrl, aeb_crz_info, combo_crz_ctrl)
 from opendbc.car.mazda.mazdacan import create_radar_msgs, crz_info_inverted_sum
 
 # the logged event's frames (mazda_aeb/results/incident_frames.csv): its first AEB frame has counter 15
@@ -201,6 +201,55 @@ class TestAebReplay(unittest.TestCase):
       self.assertEqual(len(AEB_TRACKS) if tc.with_tracks else 0, len(self.replayed_rows()), tc.test_id)
       # index wraps cleanly after the last case
       self.assertEqual((idx + 1) % len(AEB_ABLATION_SUITE), replay.test_idx, tc.test_id)
+
+
+class TestCrzCtrlCombos(unittest.TestCase):
+  def test_fields_land_in_their_bits(self):
+    # openpilot's frame with ACC_ACTIVE_2 (b52) and a hands-on warning of its own (code 1, byte 7 = 9)
+    dat = bytes.fromhex("0201070000001109")
+    out = combo_crz_ctrl(dat, CrzCtrlCombo("x", 1.0, msg=11, code=14, hands=1, flags=1 << 7 | 1 << 22))
+    self.assertEqual(0x58, out[5])              # DISPLAY_MSG 11
+    self.assertEqual(0x1E, out[6])              # DISPLAY_CODE 14, b52 kept
+    self.assertEqual(0x01, out[7])              # HANDS_ON_STEER_WARN replaced
+    self.assertEqual(0x82, out[0])              # b7 set, LAS_STATE kept
+    self.assertEqual(0x47, out[2])              # b22 set, the rest of byte 2 kept
+
+  def test_a_plain_combo_clears_openpilots_own_warning(self):
+    out = combo_crz_ctrl(bytes.fromhex("0201070000001109"), CrzCtrlCombo("x", 1.0, msg=3, code=7))
+    self.assertEqual(bytes.fromhex("0201070000181700"), out)
+
+  def test_every_combo_fits_and_is_named_once(self):
+    names = [c.name for c in CRZ_CTRL_COMBOS]
+    self.assertEqual(len(names), len(set(names)))
+    for c in CRZ_CTRL_COMBOS:
+      self.assertTrue(0 <= c.msg < 16 and 0 <= c.code < 16 and 0 <= c.hands < 16, c.name)
+      self.assertNotEqual(6, c.code, c.name)  # the radar's stop-hold code is 14, never 6 alone
+      self.assertGreater(c.seconds, 0, c.name)
+
+  def test_plays_once_per_new_request_for_its_seconds(self):
+    replay = CrzCtrlReplay()
+    replay.update((5, 0), True)  # left from before: not played
+    self.assertFalse(replay.active)
+    combo = CRZ_CTRL_COMBOS[3]
+    replay.update((6, 3), True)
+    self.assertIs(combo, replay.combo)
+    cycles = 0
+    while replay.active:
+      self.assertEqual(combo_crz_ctrl(CRZ_CTRL_STANDBY, combo), replay.crz_ctrl(CRZ_CTRL_STANDBY))
+      replay.next_cycle()
+      replay.update((6, 3), True)  # the same request again: nothing new
+      cycles += 1
+    self.assertEqual(round(combo.seconds * 50), cycles)
+    self.assertEqual(CRZ_CTRL_STANDBY, replay.crz_ctrl(CRZ_CTRL_STANDBY))
+
+  def test_stops_when_no_longer_allowed(self):
+    replay = CrzCtrlReplay()
+    replay.update((1, 0), True)
+    replay.update((2, 4), True)
+    self.assertTrue(replay.active)
+    replay.update((2, 4), False)
+    self.assertFalse(replay.active)
+
 
 if __name__ == "__main__":
   unittest.main()

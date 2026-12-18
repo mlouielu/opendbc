@@ -59,7 +59,7 @@ class CarController(CarControllerBase):
     # aeb_replay_enabled: developer only, a CANCEL press replays the radar's candidate AEB pulse while openpilot owns
     #   its msgs and nothing is engaged (aeb_replay.py)
     # crz_ctrl_replay_request: developer only, with aeb_replay_enabled: (sequence, index) of a CRZ_CTRL combination to
-    #   play, a new sequence per press (aeb_replay.CRZ_CTRL_COMBOS). None for none
+    #   play, a new sequence per tap (aeb_replay.CRZ_CTRL_COMBOS). None for none
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None

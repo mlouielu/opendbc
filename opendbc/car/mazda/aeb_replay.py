@@ -225,6 +225,8 @@ CRZ_CTRL_COMBOS = (
   CrzCtrlCombo("cam LDW left + buzzer", 1.5, cam_flags=CAM_LDW_LEFT | CAM_LDW_BUZZER),
   CrzCtrlCombo("cam LDW right + buzzer", 1.5, cam_flags=CAM_LDW_RIGHT | CAM_LDW_BUZZER),
   CrzCtrlCombo("cam buzzer alone (b56)", 1.5, cam_flags=CAM_LDW_BUZZER),  # what openpilot sets with steer required
+  CrzCtrlCombo("cam b59 alone", 5.0, cam_flags=1 << 59),               # openpilot's HANDS_ON_STEER_WARN_2
+  CrzCtrlCombo("cam b51-49 = 7", 5.0, cam_flags=0b111 << 49),          # openpilot's HANDS_WARN_3_BITS
 )
 CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
 CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3

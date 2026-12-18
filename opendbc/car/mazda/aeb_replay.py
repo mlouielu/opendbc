@@ -79,7 +79,8 @@ REPLAY_PRE_DELAY_FRAMES = 200  # 2.0 s @ 100 Hz control frames (matches AEB_TRAC
 @dataclass(frozen=True)
 class AebTestCase:
   test_id: str
-  set_error_status: bool = False       # out[0] = AEB_ERROR_STATUS
+  set_error_status: bool = False       # out[0] = status
+  status: int = AEB_ERROR_STATUS       # CRZ_INFO byte 0 while set_error_status
   clear_acc_set_allowed: bool = False  # out[4] &= ~0x04 when cycle > 0
   bit44_frames: int = 0                # out[5] |= 0x10 while cycle < bit44_frames
   set_bit53: bool = False              # out[6] |= 0x20 for entire AEB_INFO_FRAMES window
@@ -87,7 +88,8 @@ class AebTestCase:
   with_tracks: bool = False            # replay AEB_TRACKS before pulse
 
 
-AEB_ABLATION_SUITE = (
+# route 82's suite (reports/mazda-aeb-ablation-82.md): status 0x8D and bit 53 together brake, each alone does not
+AEB_ABLATION_SUITE_82 = (
   AebTestCase("ERR_ONLY", set_error_status=True),
   AebTestCase("ACC_LOCKOUT_ONLY", clear_acc_set_allowed=True),
   AebTestCase("BIT44_ONLY", bit44_frames=AEB_INFO_BIT44_FRAMES),
@@ -104,6 +106,19 @@ AEB_ABLATION_SUITE = (
               with_tracks=True),
 )
 
+# SBS gentle vs main brake (service manual: the radar asks the DSC HU/CM for a gentle or a main brake, each with a
+# deceleration level, and may go straight to main). ACCEL_CMD stays at no command, so the level must ride on the
+# request: the status byte's three bits above the radar's 0x01 (0x80, 0x08, 0x04) have only ever come together, as
+# 0x8D. Each case is route 82's ERR_PLUS_BIT53 (which braked as the full pulse did) with another status byte, the
+# reference at both ends to catch drift (speed, brakes warming). A different deceleration than 0x8D's marks a level,
+# none marks a required bit. No CRZ_CTRL display, so no chime to tell the cases apart by ear
+SBS_STATUS_SUITE = tuple(
+  AebTestCase(f"STATUS_{status:02X}" + suffix, set_error_status=True, status=status, clear_acc_set_allowed=True,
+              set_bit53=True)
+  for status, suffix in ((0x8D, "_REF"), (0x85, ""), (0x89, ""), (0x81, ""), (0x0D, ""), (0x8C, ""), (0x8D, "_END"))
+)
+AEB_ABLATION_SUITE = SBS_STATUS_SUITE  # the suite CANCEL plays
+
 
 def aeb_crz_info(dat: bytes, cycle: int, tc: AebTestCase | None = None) -> bytes:
   """openpilot's standby CRZ_INFO with the AEB bits of the given pulse cycle and test case"""
@@ -118,7 +133,7 @@ def aeb_crz_info(dat: bytes, cycle: int, tc: AebTestCase | None = None) -> bytes
     out[6] |= 0x20
   else:
     if tc.set_error_status:
-      out[0] = AEB_ERROR_STATUS
+      out[0] = tc.status
     if tc.clear_acc_set_allowed and cycle > 0:
       out[4] &= ~0x04 & 0xFF  # ACC_SET_ALLOWED
     if cycle < tc.bit44_frames:

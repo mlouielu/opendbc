@@ -1,6 +1,6 @@
 import unittest
 
-from opendbc.car.mazda.aeb_replay import (AEB_ABLATION_SUITE, AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS,
+from opendbc.car.mazda.aeb_replay import (AEB_ABLATION_SUITE, AEB_ABLATION_SUITE_82, SBS_STATUS_SUITE, AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS,
                                           AEB_TRACK_ONSET, AEB_TRACKS, CRZ_CTRL_COMBOS, REPLAY_COOLDOWN_FRAMES,
                                           REPLAY_PRE_DELAY_FRAMES, AebReplay, CrzCtrlCombo, CrzCtrlReplay,
                                           aeb_crz_ctrl, aeb_crz_info, combo_crz_ctrl)
@@ -91,8 +91,8 @@ class TestAebReplay(unittest.TestCase):
     return [i for i, (info, _) in enumerate(out) if info[0] == 0x8D], [i for i, (_, ctrl) in enumerate(out) if ctrl[6] & 0x07]
 
   def test_one_pulse_per_press(self):
-    full_idx = next(i for i, tc in enumerate(AEB_ABLATION_SUITE) if tc.test_id == "FULL_WITH_TRACKS")
-    replay = AebReplay()
+    full_idx = next(i for i, tc in enumerate(AEB_ABLATION_SUITE_82) if tc.test_id == "FULL_WITH_TRACKS")
+    replay = AebReplay(AEB_ABLATION_SUITE_82)
     replay.test_idx = full_idx
     out = self.run_replay(replay, 400, cancel=lambda f: 10 <= f < 40)  # held 0.3 s
     # the tracks from the press's own 10 Hz cycle (frame 10), every row once
@@ -104,13 +104,13 @@ class TestAebReplay(unittest.TestCase):
     self.assertEqual(list(range(onset, onset + AEB_CTRL_FRAMES)), ctrl)
     self.assertEqual(1, replay.started)
     self.assertFalse(replay.active)
-    self.assertEqual((full_idx + 1) % len(AEB_ABLATION_SUITE), replay.test_idx)
+    self.assertEqual((full_idx + 1) % len(AEB_ABLATION_SUITE_82), replay.test_idx)
     for i, (dat, _) in enumerate(out):
       self.assertEqual(crz_info_inverted_sum(dat), dat[7], i)
       self.assertEqual((i % 16), dat[6] & 0x0F)  # openpilot's own counter throughout
 
   def test_auto_advances_through_suite(self):
-    replay = AebReplay()
+    replay = AebReplay(AEB_ABLATION_SUITE_82)
     self.assertEqual(0, replay.test_idx)
     # press at frame 10 -> 2 s delay (REPLAY_PRE_DELAY_FRAMES = 200) -> pulse at cycle (10 + 200) // 2 = 105
     out = self.run_replay(replay, 300, cancel=lambda f: f == 10)
@@ -131,7 +131,7 @@ class TestAebReplay(unittest.TestCase):
     self.assertEqual(2, replay.test_idx)
 
   def test_abort_does_not_advance(self):
-    replay = AebReplay()
+    replay = AebReplay(AEB_ABLATION_SUITE_82)
     self.run_replay(replay, 50, cancel=lambda f: f == 0)  # inside the 2 s delay
     self.assertTrue(replay.active)
     self.assertEqual(0, replay.test_idx)
@@ -142,14 +142,14 @@ class TestAebReplay(unittest.TestCase):
 
   def test_nothing_unless_enabled_and_allowed(self):
     for enabled, allowed in ((False, True), (True, False)):
-      out = self.run_replay(AebReplay(), 400, enabled, allowed, cancel=lambda f: f == 10)
+      out = self.run_replay(AebReplay(AEB_ABLATION_SUITE_82), 400, enabled, allowed, cancel=lambda f: f == 10)
       self.assertEqual(([], []), self.aeb_cycles(out))
       self.assertEqual([], self.replayed_rows())
 
   def test_stops_at_once_when_no_longer_allowed(self):
-    full_idx = next(i for i, tc in enumerate(AEB_ABLATION_SUITE) if tc.test_id == "FULL_WITH_TRACKS")
+    full_idx = next(i for i, tc in enumerate(AEB_ABLATION_SUITE_82) if tc.test_id == "FULL_WITH_TRACKS")
     for stop_at in (5, (AEB_TRACK_ONSET + 3) * 10):  # while the tracks lead up, and in the pulse
-      replay = AebReplay()
+      replay = AebReplay(AEB_ABLATION_SUITE_82)
       replay.test_idx = full_idx
       self.run_replay(replay, stop_at, cancel=lambda f: f == 0)
       self.assertTrue(replay.active)
@@ -159,14 +159,14 @@ class TestAebReplay(unittest.TestCase):
       self.assertEqual(create_radar_msgs(0, 3), replay.radar_msgs(create_radar_msgs(0, 3), 3))
 
   def test_cooldown_between_presses(self):
-    replay = AebReplay()
+    replay = AebReplay(AEB_ABLATION_SUITE_82)
     self.run_replay(replay, REPLAY_COOLDOWN_FRAMES - 10, cancel=lambda f: f in (0, 100))  # second press too soon
     self.assertEqual(1, replay.started)
     self.run_replay(replay, 20, cancel=lambda f: f == 15)
     self.assertEqual(2, replay.started)
 
   def test_auto_advances_through_suite(self):
-    replay = AebReplay()
+    replay = AebReplay(AEB_ABLATION_SUITE_82)
     self.assertEqual(0, replay.test_idx)
     # press at frame 10 -> 2 s delay (REPLAY_PRE_DELAY_FRAMES = 200) -> pulse at cycle (10 + 200) // 2 = 105
     onset = (10 + REPLAY_PRE_DELAY_FRAMES) // 2
@@ -187,9 +187,26 @@ class TestAebReplay(unittest.TestCase):
     self.assertEqual(2, replay.started)
     self.assertEqual(2, replay.test_idx)
 
-  def test_every_ablation_case_matches_its_flags(self):
-    for idx, tc in enumerate(AEB_ABLATION_SUITE):
+  def test_sbs_status_suite_varies_only_the_status_byte(self):
+    self.assertIs(SBS_STATUS_SUITE, AEB_ABLATION_SUITE)
+    self.assertEqual([0x8D, 0x85, 0x89, 0x81, 0x0D, 0x8C, 0x8D], [tc.status for tc in SBS_STATUS_SUITE])
+    for idx, tc in enumerate(SBS_STATUS_SUITE):
       replay = AebReplay()
+      replay.test_idx = idx
+      out = self.run_replay(replay, 400, cancel=lambda f: f == 10)
+      pulse = [info for info, _ in out if info[6] & 0x20]  # bit 53
+      self.assertEqual(AEB_INFO_FRAMES, len(pulse), tc.test_id)
+      for k, info in enumerate(pulse):
+        self.assertEqual(tc.status, info[0], tc.test_id)
+        self.assertEqual(0, info[5] & 0x10, tc.test_id)  # no bit 44
+        self.assertEqual(0 if k else 0x04, info[4] & 0x04, tc.test_id)  # ACC_SET_ALLOWED cleared after the first
+        self.assertEqual(crz_info_inverted_sum(info), info[7], tc.test_id)
+      self.assertEqual(([], []), ([], [i for i, (_, ctrl) in enumerate(out) if ctrl[6] & 0x07]), tc.test_id)
+      self.assertEqual([], self.replayed_rows(), tc.test_id)
+
+  def test_every_ablation_case_matches_its_flags(self):
+    for idx, tc in enumerate(AEB_ABLATION_SUITE_82):
+      replay = AebReplay(AEB_ABLATION_SUITE_82)
       replay.test_idx = idx
       out = self.run_replay(replay, 400, cancel=lambda f: f == 10)
       info_hits, ctrl_hits = self.aeb_cycles(out)
@@ -200,7 +217,7 @@ class TestAebReplay(unittest.TestCase):
       # tracks only when with_tracks is True
       self.assertEqual(len(AEB_TRACKS) if tc.with_tracks else 0, len(self.replayed_rows()), tc.test_id)
       # index wraps cleanly after the last case
-      self.assertEqual((idx + 1) % len(AEB_ABLATION_SUITE), replay.test_idx, tc.test_id)
+      self.assertEqual((idx + 1) % len(AEB_ABLATION_SUITE_82), replay.test_idx, tc.test_id)
 
 
 class TestCrzCtrlCombos(unittest.TestCase):

@@ -1,6 +1,7 @@
 import unittest
 
-from opendbc.car.mazda.longcontrol import ACCEL_MAX, ACCEL_MIN, BODY_HOLD_ACCEL, JERK_UP, PULSE_ACCEL_MAX, PULSE_FRAMES
+from opendbc.car.mazda.longcontrol import (ACCEL_MAX, ACCEL_MIN, BODY_HOLD_ACCEL, BREAKAWAY_MAX, JERK_UP, PULSE_ACCEL_MAX,
+                                           PULSE_FRAMES)
 from opendbc.car.mazda.mazdacan import crz_info_inverted_sum
 from opendbc.car.mazda.radar_probe import crz_info_probe
 from opendbc.car.mazda.radar_shadow import (BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, MATCH_TOL, RADAR_FRAME_DT, SHARE_MIN,
@@ -257,7 +258,6 @@ class TestRadarShadow(unittest.TestCase):
       ENGAGED[:7],
       with_bits(ENGAGED, 5, 0x04),                             # STOPPING: the radar's stop stays whole
       with_bits(ENGAGED, 6, 0x10),                             # STOPPING_2
-      with_bits(ENGAGED, 6, 0x40),                             # RESUME_UNLATCHING
       radar(ACCEL_MIN - 0.2),                                  # braking harder than openpilot may send
       radar(ACCEL_MAX + 0.5),
     ]
@@ -265,6 +265,81 @@ class TestRadarShadow(unittest.TestCase):
       shadow, _ = self.run_shadow(100)
       self.assertIsNone(shadow.update(True, True, stock, 0.5, 20., False), stock.hex())
       self.assertFalse(shadow.active)
+    # RESUME_UNLATCHING: while no copy goes out the radar's go stays whole, and doesn't start the copy
+    shadow = RadarShadow()
+    self.assertIsNone(shadow.update(True, True, with_bits(ENGAGED, 6, 0x40), 0.5, 20., False))
+    self.assertFalse(shadow.active)
+    # while one does, it's copied with the unlatch bit cleared
+    shadow, _ = self.run_shadow(100)
+    dat = shadow.update(True, True, with_bits(ENGAGED, 6, 0x40), 0.5, 20., False)
+    self.assertIsNotNone(dat)
+    self.assertFalse(dat[6] & 0x40)
+    self.assertEqual(crz_info_inverted_sum(dat), dat[7])
+    self.assertTrue(shadow.active)
+
+  def run_unlatching(self, frames, shadow, start, unlatch_every=2, **kw):
+    """the radar's frames, RESUME_UNLATCHING on every unlatch_every-th of them, as the radar pulsed in drive 8d seg 3"""
+    out = []
+    for f in range(start, start + frames):
+      stock = None
+      if f % 2 == 0:
+        stock = radar(kw["radar_accel"], f // 2)
+        if (f // 2) % unlatch_every == 0:
+          stock = with_bits(stock, 6, 0x40)
+      dat = shadow.update(True, True, stock, kw["plan"], kw.get("v_ego", 0.), kw.get("standstill", True),
+                          kw.get("body_hold", False), stopping=kw.get("stopping", False))
+      if dat is not None:
+        out.append((f, stock, dat))
+    return out
+
+  def test_vetoes_the_radars_launch_while_openpilot_holds(self):
+    # drive 8d seg 3 at 50 s: openpilot stopped for nothing the radar saw, which pulsed RESUME_UNLATCHING from the
+    # standstill on. Every radar frame gets a copy, none with the unlatch bit, all with the stop bits and braking
+    stopped = dict(plan=-1.0, radar_accel=1.9, stopping=True)
+    shadow, _ = self.run_shadow(200, v_ego=0., standstill=True, **stopped)
+    out = self.run_unlatching(400, shadow, 200, **stopped)
+    self.assertEqual(list(range(200, 600, 2)), [f for f, _, _ in out])
+    self.assertTrue(any(stock[6] & 0x40 for _, stock, _ in out))
+    for f, _, d in out:
+      self.assertFalse(d[6] & 0x40)
+      self.assertTrue(d[5] & 0x04 and d[6] & 0x10)
+      self.assertEqual((f // 2 + 1) % 16, d[6] & 0x0F)
+      self.assertEqual(crz_info_inverted_sum(d), d[7])
+      self.assertAlmostEqual(-1.0, crz_info_accel(d), delta=RAW)
+    self.assertTrue(shadow.active)
+
+  def test_vetoes_the_radars_launch_of_a_body_held_stop(self):
+    # the body holds and openpilot still wants to stay: the relaxed command, no unlatch, no stop bits
+    held = dict(plan=-1.0, radar_accel=1.9, body_hold=True)
+    shadow, _ = self.run_shadow(400, v_ego=0., standstill=True, **held)
+    out = self.run_unlatching(200, shadow, 400, **held)
+    self.assertEqual(100, len(out))
+    for _, _, d in out:
+      self.assertFalse(crz_info_stop_bits(d))
+      self.assertAlmostEqual(BODY_HOLD_ACCEL, crz_info_accel(d), delta=RAW)
+
+  def test_the_radars_launch_doesnt_restart_the_copy(self):
+    # drive 8e seg 6: the radar's own stop held by the body, the plan asks to go and both launch. The copy carries on
+    # with openpilot's launch through the radar's pulses: no stop bits, no step, never from the radar's command
+    held = dict(radar_accel=BODY_HOLD_ACCEL, v_ego=0., standstill=True, body_hold=True)
+    shadow, _ = self.run_shadow(400, plan=-1.0, **held)
+    shadow, _ = self.run_shadow(30, plan=0.8, shadow=shadow, start=400, **held)  # openpilot's own pulse is over
+    out = self.run_unlatching(200, shadow, 430, plan=0.8, radar_accel=1.9)  # and the body let go
+    self.assertTrue(shadow.active)
+    self.assertEqual(list(range(430, 630, 2)), [f for f, _, _ in out])
+    accels = [crz_info_accel(d) for _, _, d in out]
+    for _, _, d in out:
+      self.assertFalse(d[5] & 0x04 or d[6] & 0x10 or d[6] & 0x40)
+    for a, b in zip(accels, accels[1:], strict=False):
+      self.assertLessEqual(b - a, STEP + RAW)
+    self.assertLessEqual(max(accels), BREAKAWAY_MAX + RAW)  # openpilot's breakaway ramp, not the radar's +1.9
+
+  def test_the_radars_launch_while_openpilot_brakes_rolling(self):
+    # drive 8d seg 3 at 50.69 s: rolling, openpilot no longer stopping but braking, the radar still pulsing
+    shadow, _ = self.run_shadow(200, plan=-0.4, radar_accel=1.9, v_ego=0.3)
+    out = self.run_unlatching(100, shadow, 200, plan=-0.4, radar_accel=1.9, v_ego=0.3, standstill=False)
+    self.assertEqual(50, len(out))
+    self.assertTrue(all(crz_info_accel(d) <= -0.4 + RAW and not d[6] & 0x40 for _, _, d in out))
 
   def test_standstill_takes_the_lower(self):
     _, out = self.run_shadow(200, plan=1.0, radar_accel=-0.5, v_ego=0., standstill=True)

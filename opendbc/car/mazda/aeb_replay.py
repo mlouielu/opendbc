@@ -174,6 +174,11 @@ class CrzCtrlCombo:
   code: int = 0
   hands: int = 0
   flags: int = 0
+  cam_flags: int = 0  # bits set on openpilot's CAM_LANEINFO (0x440) instead, the same way
+
+  @property
+  def on_crz_ctrl(self) -> bool:
+    return bool(self.msg or self.code or self.hands or self.flags)
 
 
 SBS_SCBS_OFF_BIT = 1 << 7          # b7: the radar's SBS/SCBS off, the cluster's lamp
@@ -182,6 +187,13 @@ DISTANCE_BUTTON_ACK_BIT = 1 << 22  # b22: 0.3 s after a distance button press wi
 # (route 87, 'System disabled due to poor outdoor visibility' for those first seconds), and with b32 at the radar's
 # own shutdown (routes 80, 81)
 RADAR_UNAVAILABLE_MSG_BIT = 1 << 42
+
+# CAM_LANEINFO (0x440), which openpilot sends in the camera's place every 0.5 s. Fleet meanings: b40 LAS fault, b42
+# with b52-55 the camera blinded (fog, frost), b56 the LDWS buzzer with b57 / b58 LDW left / right (1.1 s); b25-b27
+# and b61 are on 4.6-36% of the time, meaning unknown
+CAM_LAS_FAULT = 1 << 40
+CAM_BLINDED = (1 << 42) | (0xF << 52)
+CAM_LDW_BUZZER, CAM_LDW_LEFT, CAM_LDW_RIGHT = 1 << 56, 1 << 57, 1 << 58
 
 # A curated set for the cluster test, from mazda_aeb/find_display_events.py over 3,093 commaCarSegments logs and the
 # 2022 CX-5's own drives: what the radar sends together, and the parts of it alone, each held about as long as the
@@ -203,6 +215,16 @@ CRZ_CTRL_COMBOS = (
   CrzCtrlCombo("distance ack (b22)", 0.3, flags=DISTANCE_BUTTON_ACK_BIT),
   CrzCtrlCombo("b42 alone", 5.0, flags=RADAR_UNAVAILABLE_MSG_BIT),  # the visibility msg, but not at power-on?
   CrzCtrlCombo("b7 held 15 s", 15.0, flags=SBS_SCBS_OFF_BIT),        # 3 s didn't light the lamp (route 87)
+  # the camera's side, on openpilot's CAM_LANEINFO; held at least 1.5 s, as it goes out every 0.5 s
+  CrzCtrlCombo("cam LAS fault (b40)", 5.0, cam_flags=CAM_LAS_FAULT),  # LKAS malfunction, or the SBS/SCBS lamp?
+  CrzCtrlCombo("cam blinded (b42, b52-55)", 5.0, cam_flags=CAM_BLINDED),
+  CrzCtrlCombo("cam b25", 5.0, cam_flags=1 << 25),
+  CrzCtrlCombo("cam b26", 5.0, cam_flags=1 << 26),
+  CrzCtrlCombo("cam b27", 5.0, cam_flags=1 << 27),
+  CrzCtrlCombo("cam b61", 5.0, cam_flags=1 << 61),
+  CrzCtrlCombo("cam LDW left + buzzer", 1.5, cam_flags=CAM_LDW_LEFT | CAM_LDW_BUZZER),
+  CrzCtrlCombo("cam LDW right + buzzer", 1.5, cam_flags=CAM_LDW_RIGHT | CAM_LDW_BUZZER),
+  CrzCtrlCombo("cam buzzer alone (b56)", 1.5, cam_flags=CAM_LDW_BUZZER),  # what openpilot sets with steer required
 )
 CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
 CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3
@@ -252,7 +274,13 @@ class CrzCtrlReplay:
       self.played += 1
 
   def crz_ctrl(self, dat: bytes) -> bytes:
-    return dat if self.combo is None else combo_crz_ctrl(dat, self.combo)
+    return combo_crz_ctrl(dat, self.combo) if self.combo is not None and self.combo.on_crz_ctrl else dat
+
+  def cam_laneinfo(self, dat: bytes) -> bytes:
+    """openpilot's CAM_LANEINFO with the combination's camera bits set"""
+    if self.combo is None or not self.combo.cam_flags:
+      return dat
+    return (int.from_bytes(dat, "little") | self.combo.cam_flags).to_bytes(len(dat), "little")
 
   def next_cycle(self) -> None:
     """After each CRZ cycle sent"""

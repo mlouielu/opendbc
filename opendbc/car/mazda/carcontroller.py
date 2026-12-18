@@ -151,7 +151,8 @@ class CarController(CarControllerBase):
     # send HUD alerts
     if self.frame % 50 == 0:
       ldw = CC.hudControl.visualAlert == VisualAlert.ldw
-      can_sends.append(mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required))
+      addr, dat, bus = mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required)
+      can_sends.append((addr, self.crz_ctrl_replay.cam_laneinfo(dat), bus))  # developer only, off by default
 
     # send steering command
     can_sends.append(mazdacan.create_steering_control(self.packer, self.CP,

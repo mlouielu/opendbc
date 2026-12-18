@@ -259,6 +259,20 @@ class TestCrzCtrlCombos(unittest.TestCase):
     self.assertEqual(round(combo.seconds * 50), cycles)
     self.assertEqual(CRZ_CTRL_STANDBY, replay.crz_ctrl(CRZ_CTRL_STANDBY))
 
+  def test_camera_combos_set_cam_laneinfo_only(self):
+    laneinfo = bytes.fromhex("4201000000001060")
+    for index, combo in enumerate(CRZ_CTRL_COMBOS):
+      replay = CrzCtrlReplay()
+      replay.update((1, 0), True)
+      replay.update((2, index), True)
+      self.assertIs(combo, replay.combo)
+      out = int.from_bytes(replay.cam_laneinfo(laneinfo), "little")
+      self.assertEqual(int.from_bytes(laneinfo, "little") | combo.cam_flags, out, combo.name)
+      if combo.cam_flags:
+        self.assertFalse(combo.on_crz_ctrl, combo.name)
+        self.assertEqual(CRZ_CTRL_STANDBY, replay.crz_ctrl(CRZ_CTRL_STANDBY), combo.name)  # CRZ_CTRL untouched
+        self.assertGreaterEqual(combo.seconds, 1.5, combo.name)  # CAM_LANEINFO goes out every 0.5 s
+
   def test_stops_when_no_longer_allowed(self):
     replay = CrzCtrlReplay()
     replay.update((1, 0), True)

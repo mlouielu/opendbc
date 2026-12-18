@@ -56,8 +56,8 @@ class TestRadarFrames(unittest.TestCase):
     self.assertEqual(0x40, dat[6] & 0x40)
     self.assertEqual(base[7], dat[7])
 
-  def crz_ctrl(self, engaged=False, armed=False, body_holding=False, bars=2, lead_distance=0, high_beam=False, warning=False):
-    return mazdacan.create_crz_ctrl(self.packer, 0, engaged, armed, body_holding, bars, lead_distance, high_beam, warning)[1]
+  def crz_ctrl(self, engaged=False, armed=False, body_holding=False, bars=2, lead_distance=0, cam=None, warning=False):
+    return mazdacan.create_crz_ctrl(self.packer, 0, engaged, armed, body_holding, bars, lead_distance, cam, warning)[1]
 
   def test_crz_ctrl(self):
     self.assertEqual(bytes.fromhex("02010F0000000000"), self.crz_ctrl(armed=True))
@@ -81,10 +81,28 @@ class TestRadarFrames(unittest.TestCase):
 
   def test_crz_ctrl_relays(self):
     sigs = self.packer.dbc.name_to_msg["CRZ_CTRL"].sigs
-    dat = self.crz_ctrl(high_beam=True, warning=True)
+    cam = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_LINES": 1, "BIT2": 1, "NO_ERR_BIT": 0}
+    dat = self.crz_ctrl(cam=cam, warning=True)
     self.assertEqual(0x20, dat[1] & 0x20)  # bit 13
     self.assertEqual(1, sigs["HANDS_OFF_STEERING"].get_raw_value(dat))
     self.assertEqual(9, sigs["HANDS_ON_STEER_WARN"].get_raw_value(dat))
+
+  def test_crz_ctrl_relays_the_cameras_las_lanes_and_hbc(self):
+    # bits 1-0, 10-8 and 14-13 of the camera's CAM_LANEINFO, as the radar relays them (route 84 handback: LAS 3,
+    # lanes 0, HBC orange; driving: LAS 1, lanes 2; the cluster's lane display values 3 and 4)
+    for las, lanes, hbc in ((2, 1, 0), (3, 0, 3), (1, 2, 1), (1, 3, 1), (1, 4, 0), (0, 0, 0)):
+      cam = {"LINE_VISIBLE": las & 1, "LINE_NOT_VISIBLE": las >> 1, "LANE_LINES": lanes, "BIT2": hbc & 1,
+             "NO_ERR_BIT": hbc >> 1}
+      raw = int.from_bytes(self.crz_ctrl(armed=True, cam=cam), "little")
+      self.assertEqual((las, lanes, hbc), (raw & 3, (raw >> 8) & 7, (raw >> 13) & 3), (las, lanes, hbc))
+
+  def test_crz_ctrl_relay_is_bit_exact_with_the_camera_frame(self):
+    p = CANParser("mazda_2017", [("CAM_LANEINFO", float('nan'))], 2)
+    mask = 0b11 | (0b111 << 8) | (0b11 << 13)
+    for cam_hex in ("4201000000001060", "030000000005F060", "4122000000001060", "4064000000001060"):
+      p.update([(0, [(0x440, bytes.fromhex(cam_hex), 2)])])
+      raw = int.from_bytes(self.crz_ctrl(armed=True, cam=p.vl["CAM_LANEINFO"]), "little")
+      self.assertEqual(int.from_bytes(bytes.fromhex(cam_hex), "little") & mask, raw & mask, cam_hex)
 
   def test_radar_msgs(self):
     for bus in (0, 2):

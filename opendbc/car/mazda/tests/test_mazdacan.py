@@ -103,7 +103,7 @@ class TestAlertCommand(unittest.TestCase):
   # bits 25-27 and 61, which the old copy dropped; lane departure left and right with the LDWS buzzer
   CAMERA = ("4201000000001060", "030000000005F060", "0201000E00000020", "0201000000000020", "4201000000001063",
             "4201000000001065")
-  HANDS = (0b111 << 49) | (1 << 56) | (1 << 59)  # HANDS_WARN_3_BITS, HANDS_ON_STEER_WARN, HANDS_ON_STEER_WARN_2
+  HANDS = (0b111 << 49) | (1 << 59)  # HANDS_WARN_3_BITS, HANDS_ON_STEER_WARN_2; never HANDS_ON_STEER_WARN (bit 56)
 
   def setUp(self):
     self.packer = CANPacker("mazda_2017")

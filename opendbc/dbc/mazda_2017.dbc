@@ -211,6 +211,12 @@ BO_ 1088 CAM_LANEINFO: 8 XXX
  SG_ LDW_WARN_LL : 57|1@0+ (1,0) [0|1] "" XXX
  SG_ TJA : 38|3@0+ (1,0) [0|7] "" XXX
  SG_ TJA_TRANSITION : 27|2@0+ (1,0) [0|63] "" XXX
+ SG_ BITS_4_5 : 5|2@0+ (1,0) [0|3] "" XXX
+ SG_ BIT25 : 25|1@0+ (1,0) [0|1] "" XXX
+ SG_ NO_VALID_DATA : 42|1@0+ (1,0) [0|1] "" XXX
+ SG_ BIT53 : 53|1@0+ (1,0) [0|1] "" XXX
+ SG_ BIT55 : 55|1@0+ (1,0) [0|1] "" XXX
+ SG_ BIT61 : 61|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 1479 NEW_MSG_470: 8 XXX
 
@@ -797,6 +803,8 @@ CM_ SG_ 1157 WARNING "1 Rare, 0 often";
 CM_ SG_ 1088 LANE_LINES "0 LKAS disabled, 1 no lines, 2 two lines, 3 left line, 4 right line";
 CM_ SG_ 1088 TJA "2: crz not active,  3: TJA not allowed,  4: TJA allowed";
 CM_ SG_ 1088 TJA_TRANSITION "3: if TJA signal is 3, otherwise set to 0";
+CM_ SG_ 1088 NO_VALID_DATA "The camera blinded (fog, frost, a blocked windshield): set with bits 52-55 (S1, BIT53, S1_HBEAM, BIT55) all 1 and LAS cancelled";
+CM_ SG_ 1088 ERR_BIT "LAS fault: the camera cancelled LAS, set with LAS cancelled and CAM_LKAS ERR_BIT_1";
 CM_ SG_ 1045 ABS_MALFUNCTION "off: 0, solid: 1, slow blink: 2, fast blink: 3";
 CM_ SG_ 120 VEHICLE_ACC_X "Vehicle acceleration of X-axis wrt. NED frame.";
 CM_ SG_ 120 VEHICLE_ACC_Y "Vehicle acceleration of Y-axis wrt. NED frame.";

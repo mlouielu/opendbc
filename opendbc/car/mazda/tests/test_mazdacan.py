@@ -1,6 +1,6 @@
 import unittest
 
-from opendbc.can import CANPacker
+from opendbc.can import CANPacker, CANParser
 from opendbc.car.mazda import mazdacan
 
 
@@ -96,6 +96,32 @@ class TestRadarFrames(unittest.TestCase):
         for (addr, dat), (_, sent, _) in zip(mazdacan.EMPTY_TRACK_SLOTS, msgs[1:], strict=True):
           self.assertEqual(dat[:7], sent[:7], hex(addr))
           self.assertEqual((dat[7], counter % 16), (sent[7] & 0xF0, sent[7] & 0x0F), hex(addr))
+
+
+class TestAlertCommand(unittest.TestCase):
+  # the camera's CAM_LANEINFO (2022 CX-5): LAS standby, lanes hollow; LAS fault and blinded (route 86, frost);
+  # bits 25-27 and 61, which the old copy dropped
+  CAMERA = ("4201000000001060", "030000000005F060", "0201000E00000020", "0201000000000020")
+  HANDS = (0b111 << 49) | (1 << 56) | (1 << 59)  # HANDS_WARN_3_BITS, HANDS_ON_STEER_WARN, HANDS_ON_STEER_WARN_2
+
+  def setUp(self):
+    self.packer = CANPacker("mazda_2017")
+
+  def camera_msg(self, dat: bytes) -> dict:
+    cp = CANParser("mazda_2017", [("CAM_LANEINFO", float('nan'))], 2)
+    cp.update([(0, [(0x440, dat, 2)])])
+    return cp.vl["CAM_LANEINFO"]
+
+  def test_the_camera_msg_goes_out_as_sent(self):
+    for cam in self.CAMERA:
+      _, dat, bus = mazdacan.create_alert_command(self.packer, self.camera_msg(bytes.fromhex(cam)), False, False)
+      self.assertEqual((cam, 0), (dat.hex().upper(), bus))
+
+  def test_steer_required_sets_only_openpilots_bits(self):
+    for cam in self.CAMERA:
+      raw = int.from_bytes(bytes.fromhex(cam), "little")
+      _, dat, _ = mazdacan.create_alert_command(self.packer, self.camera_msg(bytes.fromhex(cam)), False, True)
+      self.assertEqual(raw | self.HANDS, int.from_bytes(dat, "little"), cam)
 
 
 if __name__ == "__main__":

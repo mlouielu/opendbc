@@ -63,17 +63,9 @@ def create_steering_control(packer, CP, frame, apply_torque, lkas):
 
 
 def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool):
-  values = {s: cam_msg[s] for s in [
-    "LINE_VISIBLE",
-    "LINE_NOT_VISIBLE",
-    "LANE_LINES",
-    "BIT1",
-    "BIT2",
-    "BIT3",
-    "NO_ERR_BIT",
-    "S1",
-    "S1_HBEAM",
-  ]}
+  # the camera's msg as it sent it, which the panda keeps from the car: the cluster reads its LAS fault (ERR_BIT),
+  # blinded state (NO_VALID_DATA and bits 52-55) and the bits not yet understood too. Only these are openpilot's
+  values = dict(cam_msg)
   values.update({
     # TODO: what's the difference between all these? do we need to send all?
     "HANDS_WARN_3_BITS": 0b111 if steer_required else 0,

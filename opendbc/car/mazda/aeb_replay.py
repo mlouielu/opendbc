@@ -175,6 +175,7 @@ class CrzCtrlCombo:
   hands: int = 0
   flags: int = 0
   cam_flags: int = 0  # bits set on openpilot's CAM_LANEINFO (0x440) instead, the same way
+  cam_clear: int = 0  # and bits cleared there first, so a field can be given an exact value
 
   @property
   def on_crz_ctrl(self) -> bool:
@@ -194,6 +195,16 @@ RADAR_UNAVAILABLE_MSG_BIT = 1 << 42
 CAM_LAS_FAULT = 1 << 40
 CAM_BLINDED = (1 << 42) | (0xF << 52)
 CAM_LDW_BUZZER, CAM_LDW_LEFT, CAM_LDW_RIGHT = 1 << 56, 1 << 57, 1 << 58
+# fields given an exact value: LAS_STATE (bits 1-0), LANE_LINES (bits 10-8), HBC_INDICATOR (bits 14-13). Never bit 6,
+# the high beam request to the body
+CAM_LAS_STATE, CAM_LANE_LINES, CAM_HBC = 0b11, 0b111 << 8, 0b11 << 13
+CAM_NIBBLE_52 = 0xF << 52
+
+
+def cam_value(name: str, mask: int, value: int, seconds: float = 5.0) -> "CrzCtrlCombo":
+  """A combination giving one CAM_LANEINFO field (mask, low bit first) an exact value"""
+  shift = (mask & -mask).bit_length() - 1
+  return CrzCtrlCombo(name, seconds, cam_flags=(value << shift) & mask, cam_clear=mask)
 
 # A curated set for the cluster test, from mazda_aeb/find_display_events.py over 3,093 commaCarSegments logs and the
 # 2022 CX-5's own drives: what the radar sends together, and the parts of it alone, each held about as long as the
@@ -227,6 +238,22 @@ CRZ_CTRL_COMBOS = (
   CrzCtrlCombo("cam buzzer alone (b56)", 1.5, cam_flags=CAM_LDW_BUZZER),  # what openpilot sets with steer required
   CrzCtrlCombo("cam b59 alone", 5.0, cam_flags=1 << 59),               # openpilot's HANDS_ON_STEER_WARN_2
   CrzCtrlCombo("cam b51-49 = 7", 5.0, cam_flags=0b111 << 49),          # openpilot's HANDS_WARN_3_BITS
+  # which msg the cluster's lane, LAS and HBC display follows: in openpilot-only mode openpilot's CRZ_CTRL keeps its
+  # fixed relay (LAS 2, lanes 1, HBC 0), so a change here alone shows whether the cluster reads CAM_LANEINFO
+  cam_value("cam LAS 3 cancelled", CAM_LAS_STATE, 3),                 # LAS/LDWS OFF lamp?
+  cam_value("cam LAS 1 active", CAM_LAS_STATE, 1),
+  cam_value("cam LAS 0 off", CAM_LAS_STATE, 0),
+  cam_value("cam lanes 2 both", CAM_LANE_LINES, 2),
+  cam_value("cam lanes 3 left only", CAM_LANE_LINES, 3),
+  cam_value("cam lanes 4 right only", CAM_LANE_LINES, 4),
+  cam_value("cam lanes 0 none", CAM_LANE_LINES, 0),
+  cam_value("cam HBC 1 green", CAM_HBC, 1),
+  cam_value("cam HBC 3 orange", CAM_HBC, 3),
+  # the lane departure display without its buzzer, and the blinded group in its two parts
+  CrzCtrlCombo("cam LDW left alone", 1.5, cam_flags=CAM_LDW_LEFT, cam_clear=CAM_LDW_BUZZER),
+  CrzCtrlCombo("cam LDW right alone", 1.5, cam_flags=CAM_LDW_RIGHT, cam_clear=CAM_LDW_BUZZER),
+  CrzCtrlCombo("cam b42 alone", 5.0, cam_flags=1 << 42, cam_clear=CAM_NIBBLE_52),
+  CrzCtrlCombo("cam b52-55 alone", 5.0, cam_flags=CAM_NIBBLE_52, cam_clear=1 << 42),
 )
 CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
 CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3
@@ -280,9 +307,10 @@ class CrzCtrlReplay:
 
   def cam_laneinfo(self, dat: bytes) -> bytes:
     """openpilot's CAM_LANEINFO with the combination's camera bits set"""
-    if self.combo is None or not self.combo.cam_flags:
+    if self.combo is None or not (self.combo.cam_flags or self.combo.cam_clear):
       return dat
-    return (int.from_bytes(dat, "little") | self.combo.cam_flags).to_bytes(len(dat), "little")
+    raw = int.from_bytes(dat, "little") & ~self.combo.cam_clear
+    return (raw | self.combo.cam_flags).to_bytes(len(dat), "little")
 
   def next_cycle(self) -> None:
     """After each CRZ cycle sent"""

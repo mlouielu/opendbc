@@ -267,11 +267,25 @@ class TestCrzCtrlCombos(unittest.TestCase):
       replay.update((2, index), True)
       self.assertIs(combo, replay.combo)
       out = int.from_bytes(replay.cam_laneinfo(laneinfo), "little")
-      self.assertEqual(int.from_bytes(laneinfo, "little") | combo.cam_flags, out, combo.name)
-      if combo.cam_flags:
+      expected = (int.from_bytes(laneinfo, "little") & ~combo.cam_clear) | combo.cam_flags
+      self.assertEqual(expected, out, combo.name)
+      self.assertFalse((combo.cam_flags | combo.cam_clear) & (1 << 6), combo.name)  # never the high beam request
+      if combo.cam_flags or combo.cam_clear:
         self.assertFalse(combo.on_crz_ctrl, combo.name)
         self.assertEqual(CRZ_CTRL_STANDBY, replay.crz_ctrl(CRZ_CTRL_STANDBY), combo.name)  # CRZ_CTRL untouched
         self.assertGreaterEqual(combo.seconds, 1.5, combo.name)  # CAM_LANEINFO goes out every 0.5 s
+
+  def test_camera_values_are_exact(self):
+    laneinfo = bytes.fromhex("4201000000001060")  # LAS 2, lanes 1, HBC 0
+    for name, field in (("cam LAS 1 active", (0, 0b11, 1)), ("cam LAS 0 off", (0, 0b11, 0)),
+                        ("cam lanes 4 right only", (8, 0b111, 4)), ("cam HBC 3 orange", (13, 0b11, 3))):
+      combo = next(c for c in CRZ_CTRL_COMBOS if c.name == name)
+      replay = CrzCtrlReplay()
+      replay.update((1, 0), True)
+      replay.update((2, CRZ_CTRL_COMBOS.index(combo)), True)
+      out = int.from_bytes(replay.cam_laneinfo(laneinfo), "little")
+      shift, mask, value = field
+      self.assertEqual(value, (out >> shift) & mask, name)
 
   def test_stops_when_no_longer_allowed(self):
     replay = CrzCtrlReplay()

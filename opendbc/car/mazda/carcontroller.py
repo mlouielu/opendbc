@@ -3,7 +3,7 @@ from opendbc.car import DT_CTRL, Bus, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
-from opendbc.car.mazda.aeb_replay import REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
+from opendbc.car.mazda.aeb_replay import MOVING_COMBOS, REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
 from opendbc.car.mazda.longcontrol import LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
 from opendbc.car.mazda.radar_shadow import RadarShadow
@@ -60,6 +60,8 @@ class CarController(CarControllerBase):
     #   its msgs and nothing is engaged (aeb_replay.py)
     # crz_ctrl_replay_request: developer only, with aeb_replay_enabled: (sequence, index) of a CRZ_CTRL combination to
     #   play, a new sequence per tap (aeb_replay.CRZ_CTRL_COMBOS). None for none
+    # cancel_moving_enabled: developer only, CANCEL plays the next lane departure warning combination on CAM_LANEINFO
+    #   (aeb_replay.MOVING_COMBOS) at any speed while openpilot isn't engaged, and the AEB replay is off
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
@@ -67,6 +69,7 @@ class CarController(CarControllerBase):
     self.radar_shadow_enabled = False
     self.aeb_replay_enabled = False
     self.crz_ctrl_replay_request: tuple[int, int] | None = None
+    self.cancel_moving_enabled = False
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
     self.long_control = LongControl()
@@ -81,6 +84,8 @@ class CarController(CarControllerBase):
     self.shadow = RadarShadow()
     self.aeb_replay = AebReplay()
     self.crz_ctrl_replay = CrzCtrlReplay()
+    self.cancel_prev = False
+    self.moving_index = 0  # the next of MOVING_COMBOS
 
   @property
   def radar_released(self) -> bool:
@@ -201,10 +206,23 @@ class CarController(CarControllerBase):
     # developer only: never in stock+OP, only with the radar silenced and openpilot sending its standby frames
     replay_allowed = (actions.frames_on and not CC.enabled and not CS.out.cruiseState.enabled and
                       CS.out.vEgo <= REPLAY_MAX_SPEED and not CS.out.gasPressed)
-    self.aeb_replay.update(self.aeb_replay_enabled, replay_allowed, CS.cancel_button)
+    # with CANCEL playing the lane departure combinations, never the AEB replay
+    moving = self.cancel_moving_enabled
+    self.aeb_replay.update(self.aeb_replay_enabled and not moving, replay_allowed, CS.cancel_button)
 
+    # CAM_LANEINFO goes out whoever has the radar's msgs: its combinations parked with the radar alive too, and while
+    # moving with openpilot not engaged (the driver on the gas, without cruise)
+    cam_allowed = not CC.enabled and (moving or (self.aeb_replay_enabled and CS.out.vEgo <= REPLAY_MAX_SPEED and
+                                                 not CS.out.gasPressed))
     self.crz_ctrl_replay.update(self.crz_ctrl_replay_request,
-                                self.aeb_replay_enabled and replay_allowed and not self.aeb_replay.active)
+                                self.aeb_replay_enabled and replay_allowed and not self.aeb_replay.active, cam_allowed)
+    cancel_pressed = CS.cancel_button and not self.cancel_prev
+    self.cancel_prev = CS.cancel_button
+    if moving and cancel_pressed and cam_allowed and not self.crz_ctrl_replay.active:
+      self.crz_ctrl_replay.play(MOVING_COMBOS[self.moving_index])
+      self.moving_index = (self.moving_index + 1) % len(MOVING_COMBOS)
+    if self.frame % 2 == 0:
+      self.crz_ctrl_replay.next_cycle()
 
     if not actions.frames_on:
       self.radar_msg_frames = 0
@@ -245,7 +263,6 @@ class CarController(CarControllerBase):
         can_sends.append((addr, self.crz_ctrl_replay.crz_ctrl(self.aeb_replay.crz_ctrl(dat)), bus))
       self.crz_info_counter = (self.crz_info_counter + 1) % 16
       self.aeb_replay.next_cycle()
-      self.crz_ctrl_replay.next_cycle()
     if self.radar_msg_frames % 10 == 0:
       for bus in RADAR_BUSES:
         can_sends.extend(self.aeb_replay.radar_msgs(mazdacan.create_radar_msgs(bus, self.radar_counter), self.radar_counter))

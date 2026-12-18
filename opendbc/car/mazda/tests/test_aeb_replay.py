@@ -1,7 +1,7 @@
 import unittest
 
 from opendbc.car.mazda.aeb_replay import (AEB_ABLATION_SUITE, AEB_ABLATION_SUITE_82, SBS_STATUS_SUITE, AEB_CTRL_FRAMES, AEB_INFO_FRAMES, AEB_TRACK_ADDRS,
-                                          AEB_TRACK_ONSET, AEB_TRACKS, CRZ_CTRL_COMBOS, REPLAY_COOLDOWN_FRAMES,
+                                          AEB_TRACK_ONSET, AEB_TRACKS, CRZ_CTRL_COMBOS, MOVING_COMBOS, REPLAY_COOLDOWN_FRAMES,
                                           REPLAY_PRE_DELAY_FRAMES, AebReplay, CrzCtrlCombo, CrzCtrlReplay,
                                           aeb_crz_ctrl, aeb_crz_info, combo_crz_ctrl)
 from opendbc.car.mazda.mazdacan import create_radar_msgs, crz_info_inverted_sum
@@ -245,10 +245,8 @@ class TestCrzCtrlCombos(unittest.TestCase):
 
   def test_plays_once_per_new_request_for_its_seconds(self):
     replay = CrzCtrlReplay()
-    replay.update((5, 0), True)  # left from before: not played
-    self.assertFalse(replay.active)
     combo = CRZ_CTRL_COMBOS[3]
-    replay.update((6, 3), True)
+    replay.update((6, 3), True)  # the first press after start plays (route 8a: it was taken as one left from before)
     self.assertIs(combo, replay.combo)
     cycles = 0
     while replay.active:
@@ -263,7 +261,6 @@ class TestCrzCtrlCombos(unittest.TestCase):
     laneinfo = bytes.fromhex("4201000000001060")
     for index, combo in enumerate(CRZ_CTRL_COMBOS):
       replay = CrzCtrlReplay()
-      replay.update((1, 0), True)
       replay.update((2, index), True)
       self.assertIs(combo, replay.combo)
       out = int.from_bytes(replay.cam_laneinfo(laneinfo), "little")
@@ -281,7 +278,6 @@ class TestCrzCtrlCombos(unittest.TestCase):
                         ("cam lanes 4 right only", (8, 0b111, 4)), ("cam HBC 3 orange", (13, 0b11, 3))):
       combo = next(c for c in CRZ_CTRL_COMBOS if c.name == name)
       replay = CrzCtrlReplay()
-      replay.update((1, 0), True)
       replay.update((2, CRZ_CTRL_COMBOS.index(combo)), True)
       out = int.from_bytes(replay.cam_laneinfo(laneinfo), "little")
       shift, mask, value = field
@@ -289,10 +285,32 @@ class TestCrzCtrlCombos(unittest.TestCase):
 
   def test_stops_when_no_longer_allowed(self):
     replay = CrzCtrlReplay()
-    replay.update((1, 0), True)
     replay.update((2, 4), True)
     self.assertTrue(replay.active)
     replay.update((2, 4), False)
+    self.assertFalse(replay.active)
+
+  def test_camera_combos_play_where_only_the_camera_side_is_allowed(self):
+    cam = next(i for i, c in enumerate(CRZ_CTRL_COMBOS) if c.cam_flags)
+    crz = next(i for i, c in enumerate(CRZ_CTRL_COMBOS) if c.on_crz_ctrl)
+    replay = CrzCtrlReplay()
+    replay.update((1, crz), False, True)  # radar alive: no CRZ_CTRL combination
+    self.assertFalse(replay.active)
+    replay.update((2, cam), False, True)  # but CAM_LANEINFO's
+    self.assertIs(CRZ_CTRL_COMBOS[cam], replay.combo)
+    replay.update((2, cam), False, False)
+    self.assertFalse(replay.active)
+
+  def test_moving_combos_are_lane_departure_on_cam_laneinfo_only(self):
+    self.assertEqual(5, len(MOVING_COMBOS))
+    for combo in MOVING_COMBOS:
+      self.assertFalse(combo.on_crz_ctrl, combo.name)  # nothing on CRZ_CTRL, let alone CRZ_INFO
+      self.assertTrue(combo.cam_flags & (0b111 << 56), combo.name)
+    replay = CrzCtrlReplay()
+    replay.play(MOVING_COMBOS[0])
+    for _ in range(round(MOVING_COMBOS[0].seconds * 50)):
+      self.assertTrue(replay.active)
+      replay.next_cycle()
     self.assertFalse(replay.active)
 
 

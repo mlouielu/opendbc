@@ -166,12 +166,16 @@ def create_crz_info(packer, bus: int, counter: int, engaged: bool, armed: bool, 
   return addr, bytes(dat), bus
 
 
-# the radar's CRZ_CTRL LAS_FAULT and CAMERA_BLINDED are a pop-up, not the camera's state: set with the camera's fault and
+# the radar's CRZ_CTRL FSC_MALFUNCTION and SBS_MALFUNCTION are a pop-up of the camera's LAS_FAULT and CAMERA_BLINDED,
+# not the camera's state: set with the camera's fault and
 # clear 5.11 to 5.33 s later while the camera's stays on (the 3 CX-5 commaCarSegments faults seen to start, all at
 # power-on), off in the 29 mid-route segments a fault fills from before their start, never without it (0 of 9.2 million
 # frames). A shorter fault is followed and held 0.5 s after it clears (route 8f: 4.5 s in, 4.97 to 4.99 s out)
 CAMERA_FAULT_POPUP_FRAMES = 265  # CRZ_CTRL frames, 5.3 s at 50 Hz
 CAMERA_FAULTS = ("LAS_FAULT", "CAMERA_BLINDED")
+# the CRZ_CTRL message each raises. The radar also raises SBS_MALFUNCTION for its own fault, with RADAR_FAULT (iced,
+# routes 80 and 81), which openpilot in its place has no cause to
+CRZ_CTRL_FAULT_MSG = {"LAS_FAULT": "FSC_MALFUNCTION", "CAMERA_BLINDED": "SBS_MALFUNCTION"}
 
 
 class CameraFaultPopup:
@@ -202,8 +206,8 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
   cam_laneinfo: the camera's CAM_LANEINFO, None before one came"""
   # the radar relays the camera's LAS state (bits 1-0), lane status (bits 10-8) and HBC lamp (bits 14-13) to the
   # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Its
-  # camera faults too, the same bits (route 8f): LAS_FAULT (40) for 'FSC malfunction' and CAMERA_BLINDED (42) for the
-  # SBS/SCBS malfunction with the HBC warning, which the cluster shows only from here, as a pop-up: pass cam_laneinfo
+  # camera faults too, at the same bits (route 8f): LAS_FAULT (40) as FSC_MALFUNCTION and CAMERA_BLINDED (42) as
+  # SBS_MALFUNCTION with the HBC warning, which the cluster shows only from here, as a pop-up: pass cam_laneinfo
   # through CameraFaultPopup. Without the camera's msg, its usual standby: LAS 2, lanes 1, no fault
   if cam_laneinfo is None:
     cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 0, "NO_ERR_BIT": 0,
@@ -214,8 +218,7 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
     "LANE_STATUS": cam_laneinfo["LANE_STATUS"],
     "NEW_SIGNAL_3": cam_laneinfo["BIT2"],
     "NO_ERR_BIT": cam_laneinfo["NO_ERR_BIT"],
-    "LAS_FAULT": cam_laneinfo["LAS_FAULT"],
-    "CAMERA_BLINDED": cam_laneinfo["CAMERA_BLINDED"],
+    **{msg: cam_laneinfo[fault] for fault, msg in CRZ_CTRL_FAULT_MSG.items()},
     "NEW_SIGNAL_8": 1,
     "CRZ_ACTIVE": engaged,
     "CRZ_AVAILABLE": engaged or armed,

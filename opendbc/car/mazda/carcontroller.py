@@ -165,8 +165,8 @@ class CarController(CarControllerBase):
       can_sends.append((addr, self.crz_ctrl_replay.cam_laneinfo(dat), bus))  # developer only, off by default
 
     # send steering command
-    can_sends.append(mazdacan.create_steering_control(self.packer, self.CP,
-                                                      self.frame, apply_torque, CS.cam_lkas))
+    can_sends.append(mazdacan.create_steering_control(self.packer, self.CP, self.frame, apply_torque, CS.cam_lkas,
+                                                      ldw_vibration=self.crz_ctrl_replay.lkas_ldw))  # developer only
 
     if self.CP.openpilotLongitudinalControl:
       can_sends.extend(self.update_longitudinal(CC, CS, steer_required))

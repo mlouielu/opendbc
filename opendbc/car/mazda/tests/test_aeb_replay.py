@@ -319,19 +319,63 @@ class TestCrzCtrlCombos(unittest.TestCase):
     self.assertFalse(replay.active)
 
   def test_moving_combos_are_on_cam_laneinfo_only(self):
-    self.assertEqual(13, len(MOVING_COMBOS))
+    self.assertEqual(11, len(MOVING_COMBOS))
     for combo in MOVING_COMBOS:
       self.assertFalse(combo.on_crz_ctrl, combo.name)  # nothing on CRZ_CTRL, let alone CRZ_INFO
       self.assertTrue(combo.cam_flags, combo.name)
       self.assertFalse((combo.cam_flags | combo.cam_clear) & (1 << 6), combo.name)  # never the high beam request
-    self.assertTrue(MOVING_COMBOS[0].cam_flags & (0b111 << 56))  # the lane departure warning first
-    self.assertEqual(["cam LAS fault (b40)", "cam blinded (b42, b52-55)"], [c.name for c in MOVING_COMBOS[-2:]])
+      self.assertFalse((combo.cam_flags | combo.cam_clear) & ((1 << 40) | (1 << 42)), combo.name)  # no camera fault
+    self.assertEqual(["LDW left, sound", "LDW right, sound", "LDW left, vibration", "LDW right, vibration"],
+                     [c.name for c in MOVING_COMBOS[:4]])  # the whole lane departure warnings first
     replay = CrzCtrlReplay()
     replay.play(MOVING_COMBOS[0])
     for _ in range(round(MOVING_COMBOS[0].seconds * 50)):
       self.assertTrue(replay.active)
       replay.next_cycle()
     self.assertFalse(replay.active)
+
+
+class TestLaneDepartureCombos(unittest.TestCase):
+  # the camera's CAM_LANEINFO in route 8f outside a lane departure, and openpilot's with steer required (b51-49 = 7)
+  QUIET = bytes.fromhex("4102000000004040")
+  STEER_REQUIRED = bytes.fromhex("4102000000004E40")
+
+  def combo(self, name):
+    return next(c for c in CRZ_CTRL_COMBOS if c.name == name)
+
+  def test_sound_is_the_cameras_whole_warning(self):
+    # route 8f seg 23 +6.1, LDWS set to sound: byte 6 0x4a (b51-49 = 5 with b54), byte 7 0x43 (b56, b57)
+    replay = CrzCtrlReplay()
+    for frame in (self.QUIET, self.STEER_REQUIRED):
+      replay.play(self.combo("LDW left, sound"))
+      self.assertEqual("410200000000" + "4a43", replay.cam_laneinfo(frame).hex())
+      replay.play(self.combo("LDW right, sound"))
+      self.assertEqual("410200000000" + "4a45", replay.cam_laneinfo(frame).hex())
+    self.assertFalse(replay.lkas_ldw)
+
+  def test_vibration_is_cam_lkas_with_no_sound(self):
+    # route 8f seg 24 +21.2, LDWS set to vibration: byte 6 without b51-49, byte 7 0x43, CAM_LKAS LDW
+    replay = CrzCtrlReplay()
+    self.assertFalse(replay.lkas_ldw)
+    combo = self.combo("LDW left, vibration")
+    replay.play(combo)
+    self.assertEqual("410200000000" + "4043", replay.cam_laneinfo(self.STEER_REQUIRED).hex())
+    for _ in range(round(combo.seconds * 50)):
+      self.assertTrue(replay.lkas_ldw)
+      replay.next_cycle()
+    self.assertFalse(replay.lkas_ldw)
+
+  def test_the_car_controller_sends_the_vibration(self):
+    from opendbc.car.mazda.tests.test_mazda_long import MazdaCar
+    car = MazdaCar()
+    car.step(10)
+    car.CI.CC.cancel_moving_enabled = True
+    start = car.frame
+    car.CI.CC.crz_ctrl_replay.play(self.combo("LDW right, vibration"), moving=True)
+    car.step(200)
+    ldw = [bool(dat[2] & 0x80) for f, _, dat, _ in car.sent(0x243, bus=0, since=start)]
+    self.assertTrue(all(ldw[1:145]))  # from the frame after it starts, for its 1.5 s (150 control frames)
+    self.assertFalse(any(ldw[155:]))
 
 
 if __name__ == "__main__":

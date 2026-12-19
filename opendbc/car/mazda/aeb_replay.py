@@ -176,6 +176,7 @@ class CrzCtrlCombo:
   flags: int = 0
   cam_flags: int = 0  # bits set on openpilot's CAM_LANEINFO (0x440) instead, the same way
   cam_clear: int = 0  # and bits cleared there first, so a field can be given an exact value
+  lkas_ldw: bool = False  # and CAM_LKAS's LDW (0x243 bit 23) set: the EPS's lane departure vibration
 
   @property
   def on_crz_ctrl(self) -> bool:
@@ -195,6 +196,11 @@ RADAR_UNAVAILABLE_MSG_BIT = 1 << 42
 CAM_LAS_FAULT = 1 << 40
 CAM_BLINDED = (1 << 42) | (0xF << 52)
 CAM_LDW_BUZZER, CAM_LDW_LEFT, CAM_LDW_RIGHT = 1 << 56, 1 << 57, 1 << 58
+# a lane departure as the camera sends it (route 8f, 8 of them): b56 with b57 / b58, and the warning by the LDWS
+# setting. Sound: HANDS_WARN_3_BITS (b51-49) 5 too, and the cluster sounds. Vibration: CAM_LKAS's LDW instead, and the
+# EPS shakes the wheel. b56 with b57 / b58 alone only shows the lane on the display (route 8f, CANCEL's first two)
+CAM_HANDS_WARN = 0b111 << 49
+CAM_LDW_SOUND = 0b101 << 49
 # fields given an exact value: LAS_STATE (bits 1-0), LANE_LINES (bits 10-8), HBC_INDICATOR (bits 14-13). Never bit 6,
 # the high beam request to the body
 CAM_LAS_STATE, CAM_LANE_LINES, CAM_HBC = 0b11, 0b111 << 8, 0b11 << 13
@@ -254,16 +260,23 @@ CRZ_CTRL_COMBOS = (
   CrzCtrlCombo("cam LDW right alone", 1.5, cam_flags=CAM_LDW_RIGHT, cam_clear=CAM_LDW_BUZZER),
   CrzCtrlCombo("cam b42 alone", 5.0, cam_flags=1 << 42, cam_clear=CAM_NIBBLE_52),
   CrzCtrlCombo("cam b52-55 alone", 5.0, cam_flags=CAM_NIBBLE_52, cam_clear=1 << 42),
+  # a whole lane departure warning, as the camera sends one with LDWS set to sound or to vibration
+  CrzCtrlCombo("LDW left, sound", 1.5, cam_flags=CAM_LDW_LEFT | CAM_LDW_BUZZER | CAM_LDW_SOUND, cam_clear=CAM_HANDS_WARN),
+  CrzCtrlCombo("LDW right, sound", 1.5, cam_flags=CAM_LDW_RIGHT | CAM_LDW_BUZZER | CAM_LDW_SOUND, cam_clear=CAM_HANDS_WARN),
+  CrzCtrlCombo("LDW left, vibration", 1.5, cam_flags=CAM_LDW_LEFT | CAM_LDW_BUZZER, cam_clear=CAM_HANDS_WARN,
+               lkas_ldw=True),
+  CrzCtrlCombo("LDW right, vibration", 1.5, cam_flags=CAM_LDW_RIGHT | CAM_LDW_BUZZER, cam_clear=CAM_HANDS_WARN,
+               lkas_ldw=True),
 )
 # what CANCEL plays in turn while moving (MazdaCancelMoving): the CAM_LANEINFO bits the car may only act on at speed
 # and with the radar alive, which reads CAM_LANEINFO. Never CRZ_INFO or CRZ_CTRL, so nothing that brakes or ends the
-# cruise. The camera fault and blinded ones last: they may make the radar treat the camera as down (SBS reduced, MRCC
-# off), in routes 80 and 81 until a restart
-MOVING_COMBOS = tuple(c for name in ("cam LDW left + buzzer", "cam LDW right + buzzer", "cam LDW left alone",
-                                     "cam LDW right alone", "cam buzzer alone (b56)", "cam b59 alone",
-                                     "cam b51-49 = 7", "cam b25", "cam b26", "cam b27", "cam b61",
-                                     "cam LAS fault (b40)", "cam blinded (b42, b52-55)")
-                      for c in CRZ_CTRL_COMBOS if c.name == name)
+# cruise. The whole lane departure warnings first, then the display alone, then the bits still unknown. The camera
+# fault and blinded ones are found (route 8f: the radar relays b40 and b42 to CRZ_CTRL's same bits, the cluster shows
+# 'FSC malfunction' and 'SBS/SCBS malfunction' with the HBC warning) and left out: they may make the radar treat the
+# camera as down (SBS reduced, MRCC off), in routes 80 and 81 until a restart
+MOVING_COMBOS = tuple(next(c for c in CRZ_CTRL_COMBOS if c.name == name) for name in (
+  "LDW left, sound", "LDW right, sound", "LDW left, vibration", "LDW right, vibration", "cam LDW left + buzzer",
+  "cam b59 alone", "cam b51-49 = 7", "cam b25", "cam b26", "cam b27", "cam b61"))
 CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
 CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3
 CRZ_CTRL_HANDS_MASK = 0x0F  # HANDS_ON_STEER_WARN, byte 7 bits 0 to 3
@@ -324,6 +337,11 @@ class CrzCtrlReplay:
 
   def crz_ctrl(self, dat: bytes) -> bytes:
     return combo_crz_ctrl(dat, self.combo) if self.combo is not None and self.combo.on_crz_ctrl else dat
+
+  @property
+  def lkas_ldw(self) -> bool:
+    """openpilot's CAM_LKAS asks for the lane departure vibration"""
+    return self.combo is not None and self.combo.lkas_ldw
 
   def cam_laneinfo(self, dat: bytes) -> bytes:
     """openpilot's CAM_LANEINFO with the combination's camera bits set"""

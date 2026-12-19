@@ -14,7 +14,10 @@ def create_steering_control(packer, CP, frame, apply_torque, lkas, ldw_vibration
   # camera asks the cluster instead, in CAM_LANEINFO). Sent as 0, the wheel never shook while openpilot steered
   b1 = int(lkas["BIT_1"])
   er1 = int(lkas["ERR_BIT_1"])
-  lnv = int(lkas["LINE_NOT_VISIBLE"])
+  # LINE_NOT_VISIBLE goes out 0 whatever the camera says, as upstream sends it: the EPS refuses LKAS torque while it is
+  # 1 (STEER_RATE LKAS_BLOCK on all 40326 frames, route 92), and the camera sets it whenever it has no lines, in standby
+  # under ~60 km/h too, which left openpilot without steering ('Steering Assist Temporarily Unavailable')
+  lnv = 0
   ldw = int(lkas["LDW"] or ldw_vibration)
   er2 = int(lkas["ERR_BIT_2"])
 

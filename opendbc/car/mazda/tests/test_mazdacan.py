@@ -200,6 +200,13 @@ class TestSteeringControl(unittest.TestCase):
     for cam in (self.CAM_LDW, self.CAM_QUIET):
       self.assertEqual(cam, self.as_camera(cam).hex().upper())
 
+  def test_line_not_visible_goes_out_zero(self):
+    # the camera's 'no lines' would make the EPS refuse openpilot's torque: the frame is the camera's without it
+    lkas = self.parse(bytes.fromhex(self.CAM_QUIET), 2)
+    lkas["LINE_NOT_VISIBLE"] = 1
+    _, dat, _ = mazdacan.create_steering_control(self.packer, self.CP, int(lkas["CTR"]), int(lkas["LKAS_REQUEST"]), lkas)
+    self.assertEqual(self.CAM_QUIET, dat.hex().upper())
+
   def test_the_vibration_can_be_asked_for(self):
     # the quiet camera frame with LDW set: byte 2 bit 7, and the checksum (a sum of the bytes subtracted) 0x80 less
     dat = self.as_camera(self.CAM_QUIET, ldw_vibration=True)

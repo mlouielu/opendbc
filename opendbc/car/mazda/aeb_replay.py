@@ -267,16 +267,20 @@ CRZ_CTRL_COMBOS = (
                lkas_ldw=True),
   CrzCtrlCombo("LDW right, vibration", 1.5, cam_flags=CAM_LDW_RIGHT | CAM_LDW_BUZZER, cam_clear=CAM_HANDS_WARN,
                lkas_ldw=True),
+  # between the LAS fault (b40) and the blinded camera (b42), never seen: 0 of 382,200 CCS frames and 0 of 40,447 of
+  # our own, nor b41 in the radar's CRZ_CTRL. Maybe one of the manual's other camera messages ('Front Camera Blocked.
+  # Windshield Defog Necessary', 'Clean Exterior Windshield Completely')
+  CrzCtrlCombo("cam b41", 5.0, cam_flags=1 << 41),
 )
 # what CANCEL plays in turn while moving (MazdaCancelMoving): the CAM_LANEINFO bits the car may only act on at speed
 # and with the radar alive, which reads CAM_LANEINFO. Never CRZ_INFO or CRZ_CTRL, so nothing that brakes or ends the
 # cruise. The whole lane departure warnings first, then the display alone, then the bits still unknown. The camera
 # fault and blinded ones are found (route 8f: the radar relays b40 and b42 to CRZ_CTRL's same bits, the cluster shows
 # 'FSC malfunction' and 'SBS/SCBS malfunction' with the HBC warning) and left out: they may make the radar treat the
-# camera as down (SBS reduced, MRCC off), in routes 80 and 81 until a restart
+# camera as down (SBS reduced, MRCC off), in routes 80 and 81 until a restart. b41, between them, last for that reason
 MOVING_COMBOS = tuple(next(c for c in CRZ_CTRL_COMBOS if c.name == name) for name in (
   "LDW left, sound", "LDW right, sound", "LDW left, vibration", "LDW right, vibration", "cam LDW left + buzzer",
-  "cam b59 alone", "cam b51-49 = 7", "cam b25", "cam b26", "cam b27", "cam b61"))
+  "cam b59 alone", "cam b51-49 = 7", "cam b25", "cam b26", "cam b27", "cam b61", "cam b41"))
 CRZ_CTRL_BYTE5_MASK = 0x78  # DISPLAY_MSG, bits 3 to 6
 CRZ_CTRL_CODE_MASK = 0x0F   # DISPLAY_CODE, bits 0 to 3
 CRZ_CTRL_HANDS_MASK = 0x0F  # HANDS_ON_STEER_WARN, byte 7 bits 0 to 3

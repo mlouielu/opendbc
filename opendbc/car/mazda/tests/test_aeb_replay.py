@@ -319,7 +319,8 @@ class TestCrzCtrlCombos(unittest.TestCase):
     self.assertFalse(replay.active)
 
   def test_moving_combos_are_on_cam_laneinfo_only(self):
-    self.assertEqual(11, len(MOVING_COMBOS))
+    self.assertEqual(12, len(MOVING_COMBOS))
+    self.assertEqual("cam b41", MOVING_COMBOS[-1].name)  # the one that may be a camera fault, last
     for combo in MOVING_COMBOS:
       self.assertFalse(combo.on_crz_ctrl, combo.name)  # nothing on CRZ_CTRL, let alone CRZ_INFO
       self.assertTrue(combo.cam_flags, combo.name)

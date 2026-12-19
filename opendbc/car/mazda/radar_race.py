@@ -21,7 +21,8 @@ HOLD_SILENCE (2)  RACE, and at a stop openpilot holds that the radar didn't make
 
 Engagement: openpilot keeps its own engaged state for these frames. It begins with the PCM's cruise (the driver's SET
 or RES) and ends with the brake, CANCEL, the PCM's cruise, or the radar's ACC_ACTIVE falling: the radar ended its
-cruise, and its standby frames are then the only ones. Ended, nothing is sent until the PCM's cruise has ended and
+cruise, and its standby frames are then the only ones. openpilot disengaging for any other reason ends it as well.
+Ended, nothing is sent until the PCM's cruise has ended and
 begun again. So ACC_ACTIVE at the PCM is the radar's whenever the radar decides it, and openpilot's while the radar
 has none to give (silenced, restarting, or in standby since its restart).
 
@@ -85,9 +86,10 @@ class Engagement:
     self.ended = False          # until the PCM's cruise has ended: no way back in without a new SET or RES
     self.radar_engaged = False  # the radar's ACC_ACTIVE in its last plain frame
 
-  def update(self, on: bool, cruise_enabled: bool, brake_pressed: bool, cancel_pressed: bool,
+  def update(self, on: bool, cruise_enabled: bool, op_enabled: bool, brake_pressed: bool, cancel_pressed: bool,
              stock_frame: bytes | None, radar_alive: bool) -> bool:
-    """Every control frame. on: a test mode runs. cruise_enabled: the PCM's cruise, as openpilot is enabled by it"""
+    """Every control frame. on: a test mode runs. cruise_enabled: the PCM's cruise. op_enabled: openpilot is
+    enabled, and its disengaging for any reason ends this too"""
     radar_ended = False
     if not radar_alive:
       self.radar_engaged = False  # silenced: not the radar ending its cruise
@@ -97,10 +99,10 @@ class Engagement:
       self.radar_engaged = engaged
     if not on or not cruise_enabled:
       self.active = self.ended = False
-    elif brake_pressed or cancel_pressed or radar_ended:
+    elif brake_pressed or cancel_pressed or radar_ended or (self.active and not op_enabled):
       self.active, self.ended = False, True
     elif not self.ended:
-      self.active = True
+      self.active = op_enabled
     return self.active
 
 

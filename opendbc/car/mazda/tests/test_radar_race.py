@@ -19,7 +19,7 @@ def radar_frame(counter=0, engaged=False, accel=0., status=0x01, set_allowed=Tru
 
 class TestEngagement(unittest.TestCase):
   def run_frames(self, e, n=1, **kw):
-    args = dict(on=True, cruise_enabled=True, brake_pressed=False, cancel_pressed=False,
+    args = dict(on=True, cruise_enabled=True, op_enabled=True, brake_pressed=False, cancel_pressed=False,
                 stock_frame=radar_frame(engaged=True), radar_alive=True)
     args.update(kw)
     for _ in range(n):
@@ -33,7 +33,7 @@ class TestEngagement(unittest.TestCase):
     self.assertFalse(self.run_frames(e, on=False))
 
   def test_the_brake_and_cancel_end_it_until_the_next_engagement(self):
-    for kw in (dict(brake_pressed=True), dict(cancel_pressed=True)):
+    for kw in (dict(brake_pressed=True), dict(cancel_pressed=True), dict(op_enabled=False)):
       e = Engagement()
       self.run_frames(e, 10)
       self.assertFalse(self.run_frames(e, **kw), kw)
@@ -235,6 +235,9 @@ class RaceCar(MazdaCar):
     self.power_on_left = 0
     self.pcm_counter: int | None = None
     self.pcm_took: list[tuple[int, bytes, bool]] = []  # (frame, dat, the radar's)
+    # the worst PCM for getting out: its cruise ends only on a frame it takes without ACC_ACTIVE, never by itself
+    self.sticky_pcm = False
+    self.cancel = False  # the driver's CANCEL held
     self.enabled: list[bool] = []
 
   def rx_msgs(self):
@@ -244,6 +247,8 @@ class RaceCar(MazdaCar):
       self.power_on_left, self.radar_counter, self.radar_engaged = POWER_ON_FRAMES, 0, False
     self.radar_now = None
     for i, (addr, _, bus) in enumerate(msgs):
+      if addr == 0x9d and bus == 0 and self.cancel:
+        msgs[i] = self.packer.make_can_msg("CRZ_BTNS", 0, {"CAN_OFF": 1})
       if addr == 0x21b and bus == 0:
         if self.power_on_left:
           self.power_on_left -= 1
@@ -263,6 +268,8 @@ class RaceCar(MazdaCar):
         if dat[6] & 0x0F != self.pcm_counter:
           self.pcm_counter = dat[6] & 0x0F
           self.pcm_took.append((frame, dat, radar))
+          if self.sticky_pcm and not dat[4] & 0x02:
+            self.acc_active = False
       self.enabled.append(self.CS.cruiseState.enabled)
     return self.CS
 
@@ -452,6 +459,64 @@ class TestHoldSilenceOnTheCar(unittest.TestCase):
     car.radar_stopping = True
     car.step(400, accel=-0.5, stopping=True)
     self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
+
+
+class TestWayOut(unittest.TestCase):
+  """Every state that has openpilot's ACC_ACTIVE at the PCM is left by the brake, CANCEL and openpilot disengaging,
+  with a PCM that would never end its cruise by itself"""
+  def racing(self, mode):
+    car = RaceCar(mode)
+    car.speed_kph = 60.
+    car.step(300, accel=0.5)
+    return car
+
+  def racing_a_standby_radar(self, mode):
+    car = RaceCar(mode)
+    car.speed_kph = 60.
+    car.radar_engaged = False
+    car.step(300, accel=0.5)
+    return car
+
+  def silenced(self, mode):
+    car = RaceCar(mode)
+    car.speed_kph = 0.
+    car.step(400, accel=-0.5, stopping=True)
+    self.assertTrue(car.radar.owned)
+    return car
+
+  def returned(self, mode):
+    car = self.silenced(mode)
+    car.step(300, accel=0.5)
+    self.assertTrue(car.radar_talking)
+    car.speed_kph = 20.
+    car.step(20, accel=0.5)
+    return car
+
+  def test_every_state_and_every_way(self):
+    states = [(self.racing, RACE), (self.racing_a_standby_radar, RACE), (self.racing, HOLD_SILENCE),
+              (self.silenced, HOLD_SILENCE), (self.returned, HOLD_SILENCE)]
+    for state, mode in states:
+      for way in ("brake", "cancel", "disengage"):
+        with self.subTest(state=state.__name__, mode=mode, way=way):
+          car = state(mode)
+          self.assertTrue(car.sent(0x21b, bus=0, since=car.frame - 4)[-1][2][4] & 0x02)
+          car.sticky_pcm = True
+          car.radar_engaged = False  # the radar ends its own cruise on the brake and CANCEL, as stock
+          kw = dict(accel=0.5)
+          if way == "brake":
+            car.brake = True
+          elif way == "cancel":
+            car.cancel = True
+          else:
+            kw = dict(enabled=False)
+          car.step(10, **kw)
+          car.brake = car.cancel = False
+          start = car.frame
+          car.step(600, accel=0.5)  # openpilot enabled for as long as the PCM's cruise is
+          self.assertFalse(car.acc_active)
+          self.assertEqual([], [f for f, _, dat, _ in car.sent(0x21b, since=start) if dat[4] & 0x02])
+          self.assertTrue(car.radar_talking)  # and the radar has the bus again
+          self.assertFalse(car.CI.CC.hold_silence.active)
 
 
 if __name__ == "__main__":

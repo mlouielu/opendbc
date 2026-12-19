@@ -208,8 +208,11 @@ class CarController(CarControllerBase):
     # stock. They end with the brake, CANCEL or the radar's own cruise, until the next SET or RES, and none goes out
     # while the stock system brakes for a collision
     race_mode = self.race_test_mode if self.radar_release_requested and not self.radar_probe_enabled else OFF
-    race_on = self.race_engagement.update(race_mode != OFF, CC.enabled, CS.out.brakePressed, CS.cancel_button, stock,
-                                          self.radar.alive) and not CS.stock_aeb
+    race_on = self.race_engagement.update(race_mode != OFF, CS.out.cruiseState.enabled, CC.enabled, CS.out.brakePressed,
+                                          CS.cancel_button, stock, self.radar.alive) and not CS.stock_aeb
+    # ended with the radar silenced for a hold: openpilot's own frames there are standby ones at once, whatever the
+    # PCM's cruise does
+    race_ended = race_mode != OFF and self.race_engagement.ended
     self.hold_silence.update(race_mode == HOLD_SILENCE and race_on, CS.out.standstill, self.long_control.holding,
                              stock is not None and crz_info_radar_stop(stock), self.radar.alive, self.race.settled,
                              CC.actuators.accel, CS.out.gasPressed)
@@ -225,7 +228,7 @@ class CarController(CarControllerBase):
     frames_on = actions.frames_on or radar_quiet
     racing = race_on and not frames_on
 
-    engaged = CC.enabled and (self.radar.owned or racing or (hold.active and race_on))
+    engaged = CC.enabled and not race_ended and (self.radar.owned or racing or (hold.active and race_on))
     stopping = CC.actuators.longControlState == LongCtrlState.stopping
     # the launch waits for the radar: until it is back the plan can't ask to go
     plan = min(CC.actuators.accel, 0.) if hold.active else CC.actuators.accel

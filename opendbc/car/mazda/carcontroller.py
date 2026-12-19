@@ -6,7 +6,8 @@ from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.aeb_replay import MOVING_COMBOS, REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
 from opendbc.car.mazda.longcontrol import LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
-from opendbc.car.mazda.radar_shadow import RadarShadow
+from opendbc.car.mazda.radar_race import HOLD_SILENCE, OFF, RETURN_PAIR, AutoResume, HoldSilence, RaceFrames
+from opendbc.car.mazda.radar_shadow import RadarShadow, crz_info_radar_stop
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.stop_interleave import StopInterleave
 from opendbc.car.mazda.values import CarControllerParams, Buttons
@@ -20,6 +21,7 @@ CANCEL_DELAY_FRAMES = 20
 LEAD_SEEN_BEFORE_SHOW = 0.5   # s
 LEAD_LOST_BEFORE_CLEAR = 1.0  # s
 RADAR_BUSES = (0, 2)      # the panda doesn't forward what it sends: the body reads bus 0, the camera bus 2
+QUIET_FRAMES = 3          # control frames without one of the radar's 50 Hz CRZ_INFO: it stopped talking
 
 LEAD_STANDSTILL_LEVEL = 3  # RADAR_LEAD_RELATIVE_DISTANCE behind a stopped lead, as stock
 LEAD_NO_LEVEL = 2          # a lead without a level given
@@ -65,6 +67,8 @@ class CarController(CarControllerBase):
     #   (aeb_replay.MOVING_COMBOS) at any speed while openpilot isn't engaged, and the AEB replay is off
     # stop_interleave_variant: developer only, with the radar silenced, a second CRZ_INFO between openpilot's own while
     #   it holds a stop, as the radar's frames are in stock+OP (stop_interleave.py). 0 is off
+    # race_test_mode: developer only, while the radar is kept stock: 1 openpilot's own engaged CRZ_INFO behind each
+    #   of the radar's frames, 2 that and the radar silenced for the holds openpilot makes (radar_race.py). 0 is off
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
@@ -74,6 +78,7 @@ class CarController(CarControllerBase):
     self.crz_ctrl_replay_request: tuple[int, int] | None = None
     self.cancel_moving_enabled = False
     self.stop_interleave_variant = 0
+    self.race_test_mode = OFF
 
     self.radar: RadarTakeover | None = None  # the car state's, observed there and stepped here
     self.long_control = LongControl()
@@ -91,6 +96,10 @@ class CarController(CarControllerBase):
     self.cancel_prev = False
     self.moving_index = 0  # the next of MOVING_COMBOS
     self.stop_interleave = StopInterleave()
+    self.race = RaceFrames()
+    self.hold_silence = HoldSilence()
+    self.auto_resume = AutoResume()
+    self.resume_frames = 0
     self.camera_fault_popup = mazdacan.CameraFaultPopup()
 
   @property
@@ -136,6 +145,9 @@ class CarController(CarControllerBase):
         # and a hand-back asked for while openpilot is engaged: end openpilot's cruise before the radar is released
         elif self.handback_waits_on_cruise(CS) and self.frame % 10 == 0:
           can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
+        # developer only (radar_race.py): RES for the restarted radar, the cruise engaged is openpilot's already
+        elif self.resume_frames and self.frame % 5 == 0:
+          can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.RESUME))
     elif CC.cruiseControl.cancel:
       # If brake is pressed, let us wait >70ms before trying to disable crz to avoid
       # a race condition with the stock system, where the second cancel from openpilot
@@ -184,17 +196,37 @@ class CarController(CarControllerBase):
   def handback_waits_on_cruise(self, CS) -> bool:
     # the radar returns only once the cruise openpilot drives on it has ended: released under it, the body would see
     # the radar's standby frames while ACC_ACTIVE is still set
-    return self.radar_release_requested and self.radar.owned and CS.out.cruiseState.enabled
+    # developer only (radar_race.py): not while the radar is silenced for a hold, that cruise goes on under it
+    return (self.radar_release_requested and self.radar.owned and CS.out.cruiseState.enabled and
+            not self.hold_silence.active)
 
   def update_longitudinal(self, CC, CS, steer_required: bool):
     can_sends = []
-    actions = self.radar.step(self.radar_release_requested and not self.handback_waits_on_cruise(CS), self.moving_takeover_max_kph)
+    stock = CS.stock_crz_info
+    # developer only (radar_race.py): openpilot's own engaged frames behind the radar's, only while the radar is kept
+    # stock. Not with the brake pressed, which ends the cruise, nor while the stock system brakes for a collision
+    race_mode = self.race_test_mode if self.radar_release_requested and not self.radar_probe_enabled else OFF
+    race_on = race_mode != OFF and CC.enabled and not CS.out.brakePressed and not CS.stock_aeb
+    self.hold_silence.update(race_mode == HOLD_SILENCE and race_on, CS.out.standstill, self.long_control.holding,
+                             stock is not None and crz_info_radar_stop(stock), self.radar.alive, self.race.settled,
+                             CC.actuators.accel, CS.out.gasPressed)
+    hold = self.hold_silence
+    self.radar.allow_engaged = hold.active  # the car state reads it too
+    release = self.radar_release_requested and not self.handback_waits_on_cruise(CS)
+    actions = self.radar.step(release and not hold.want_silence, self.moving_takeover_max_kph)
     if actions.uds is not None:
       can_sends.append((RADAR_UDS_ADDR, actions.uds, 0))
 
-    engaged = CC.enabled and self.radar.owned
+    # silenced for a hold, openpilot's frames start with the radar's first missing one, not with ownership
+    radar_quiet = hold.active and self.radar.frames_since_stock >= QUIET_FRAMES
+    frames_on = actions.frames_on or radar_quiet
+    racing = race_on and not frames_on
+
+    engaged = CC.enabled and (self.radar.owned or racing or (hold.active and race_on))
     stopping = CC.actuators.longControlState == LongCtrlState.stopping
-    cmd = self.long_control.update(engaged, CC.longActive, CC.actuators.accel, stopping, CS.out.standstill,
+    # the launch waits for the radar: until it is back the plan can't ask to go
+    plan = min(CC.actuators.accel, 0.) if hold.active else CC.actuators.accel
+    cmd = self.long_control.update(engaged, CC.longActive, plan, stopping, CS.out.standstill,
                                    CS.out.gasPressed, CS.body_hold, CS.out.vEgo)
     self.accel = cmd.accel
 
@@ -233,8 +265,25 @@ class CarController(CarControllerBase):
     if self.frame % 2 == 0:
       self.crz_ctrl_replay.next_cycle()
 
-    if not actions.frames_on:
+    if not frames_on:
       self.radar_msg_frames = 0
+      counters = self.race.update(stock, self.radar.obs.stock_frames) if racing else []
+      if not racing:
+        self.race.reset()
+      if counters:
+        # on bus 0 for the PCM and the body, the camera keeps the radar's own
+        self.race.arbitrate(stock)
+        accel = self.race.limit(cmd.accel)
+        for counter in counters:
+          addr, dat, _ = mazdacan.create_crz_info(self.packer, 0, counter, True, CS.main_on, False, accel,
+                                                  cmd.stopping, cmd.resume_unlatching)
+          can_sends.append((addr, dat, 0))
+        self.crz_info_counter = (counters[-1] + 1) % 16  # of openpilot's next own frame, should the radar go quiet
+      if racing:
+        self.accel = self.race.limit(cmd.accel)
+      resume = self.auto_resume.update(race_mode == HOLD_SILENCE and racing and self.race.settled and
+                                       not CS.out.standstill, stock)
+      self.resume_frames = self.resume_frames + 1 if resume else 0
       # the radar drives, with its own MRCC engaged and no pedal pressed
       stock_drives = (self.radar.state == RadarState.STOCK and self.radar.stock_cruise_engaged and CC.enabled and
                       not CS.out.brakePressed and not CS.out.gasPressed)
@@ -243,7 +292,7 @@ class CarController(CarControllerBase):
       # collision (CS.stock_aeb), as the Tesla and Honda safety modes send no longitudinal command of openpilot's
       # during stock AEB: the radar's frames are then the only ones, for as long as the event lasts
       self.shadow.observe(CS.crz_events_accel_request, CS.out.standstill)
-      shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled,
+      shadow = self.shadow.update(self.radar_shadow_enabled and not self.radar_probe_enabled and race_mode == OFF,
                                   stock_drives and CC.longActive and not CS.stock_aeb,
                                   CS.stock_crz_info, CC.actuators.accel, CS.out.vEgo, CS.out.standstill, CS.body_hold,
                                   a_ego=CS.out.aEgo, gas_pressed=CS.out.gasPressed, stopping=stopping)
@@ -259,6 +308,9 @@ class CarController(CarControllerBase):
       return can_sends
 
     self.shadow.stop()  # openpilot sends the radar's msgs itself: nothing to copy
+    self.race.reset()
+    self.auto_resume.reset()
+    self.resume_frames = 0
 
     # developer only: while openpilot holds a stop, the radar's frames of stock+OP between its own
     interleave = self.stop_interleave.update(self.stop_interleave_variant, engaged and cmd.stopping, CS.out.standstill)
@@ -269,11 +321,14 @@ class CarController(CarControllerBase):
     if self.radar_msg_frames % 2 == 0:
       cam_laneinfo = self.camera_fault_popup.update(CS.cam_laneinfo)
       for bus in RADAR_BUSES:
-        addr, dat, _ = mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
-                                                CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching)
-        dat = self.aeb_replay.crz_info(dat)
-        self.stop_interleave.sent(bus, dat)
-        can_sends.append((addr, dat, bus))
+        # developer only (radar_race.py): with the radar on its way back, the pair that makes its first frame a repeat
+        pair = hold.returning and bus == 0
+        for counter in (RETURN_PAIR if pair else (self.crz_info_counter,)):
+          addr, dat, _ = mazdacan.create_crz_info(self.packer, bus, counter, engaged, CS.main_on,
+                                                  CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching)
+          dat = self.aeb_replay.crz_info(dat)
+          self.stop_interleave.sent(bus, dat)
+          can_sends.append((addr, dat, bus))
         addr, dat, _ = mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
                                                 CC.hudControl.leadDistanceBars, self.lead_distance, cam_laneinfo,
                                                 steer_required, CS.sbs_off)

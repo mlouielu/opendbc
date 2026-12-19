@@ -1,0 +1,199 @@
+"""Developer only (MazdaRaceTest): openpilot's own cruise frame behind each of the live radar's, engaged or not.
+
+stock+OP (radar_shadow.py) copies the radar's engaged frame and changes its command. That needs the radar's own MRCC
+engaged, and at a stop the radar didn't plan its frames keep the body from taking the hold (route 8f: a CRZ_INFO
+without STOPPING between openpilot's own, same counter, and HOLD_STATE flickers 2 and 5: what decides the hold reads
+every frame, the PCM only those whose counter differs from the last it took). Two tests of a way round that:
+
+RACE (1)  Behind each radar frame goes openpilot's own frame, as it sends with the radar silenced (longcontrol.py:
+  ACC_ACTIVE, its command, stop bits and unlatch pulse), with the counter one further. The radar's frame is then a
+  repeat to the PCM whether its MRCC is engaged or in standby. Its standby frames carry no command to copy: ACCEL_CMD
+  is raw 8190 in 360,498 of 360,498 cruise-off frames (routes 32 to 95).
+  The driver's SET and RES reach the radar on bus 0 as they do the PCM, openpilot can't keep a press from it, so the
+  radar's MRCC engages too. Whether the PCM stays with openpilot's frames over a radar in standby shows after
+  HOLD_SILENCE's return, or when the radar ends its cruise on its own.
+HOLD_SILENCE (2)  RACE, and at a stop openpilot holds that the radar didn't make, the radar is silenced with cruise
+  left engaged (radar_takeover.py, allow_engaged), so the body takes the hold as in openpilot-only mode (3.3 to
+  4.2 s, routes 32 to 62). When the plan asks to go the radar is released first, cruise still engaged, and the launch
+  follows once openpilot's frames run behind the restarted radar's. Moving, once the radar's standby frame says
+  ACC_SET_ALLOWED, RES is pressed for the driver so the radar's MRCC joins (AutoResume). Not at a standstill: RES
+  lets go of a stop hold itself (workshop manual, stop hold control).
+
+The radar's restart (19 of 19 releases, routes 45 to 90): its first frame 70 to 90 ms after the default session
+request, 13 frames of status 0x03 with the counter held at 0, then status 0x01 with the counter running from 1.
+The PCM must take none of those, so the last counter it took has to be the one the radar's next frame carries:
+- before the radar is back, openpilot's own frames go out in pairs on bus 0, counters 1 then 0 (RETURN_PAIR): the
+  PCM takes both, and a power-on frame (0) is a repeat whenever it comes
+- behind each of the first 12 power-on frames, the same pair
+- behind the 13th, counter 1 alone: the radar's first running frame (1) is the repeat
+- from then on, the radar's counter + 1
+A frame of the radar's that isn't plain cruise gets nothing behind it: a status other than 0x01 and 0x03, or bit 44
+or 53 (status 0x8D with bit 53 braked the car on route 82, the radar's candidate emergency braking).
+
+Selector (override) control for an engaged radar's hard braking, as radar_shadow.py has it (Astrom & Hagglund,
+Advanced PID Control, 2006; hysteresis after Liberzon, Switching in Systems and Control, 2003): below
+BRAKE_PRIORITY_ON the frame carries min(radar, openpilot) until the radar is back above BRAKE_PRIORITY_OFF.
+
+HEURISTIC: SILENCE_AFTER_FRAMES, SETTLED_CYCLES and the RESUME_ timings are chosen, not derived. POWER_ON_FRAMES is
+the count in every restart logged, nothing says the radar keeps to it. Untested on the road: whether the PCM keeps
+its cruise through a silencing, whether the body keeps its hold once the radar's standby frames are back, and what
+the radar does about a cruise it didn't start.
+"""
+from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_ACCEL, RELEASE_EARLY_FRAMES, RELEASE_FAST_ACCEL,
+                                           RELEASE_FAST_WEIGHT)
+from opendbc.car.mazda.radar_shadow import BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, crz_info_accel
+
+OFF, RACE, HOLD_SILENCE = 0, 1, 2
+
+STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0
+POWER_ON_FRAMES = 13       # the radar's status 0x03 frames after a restart, counter 0
+RETURN_PAIR = (1, 0)       # counters of openpilot's own frames on bus 0 while the radar is on its way back
+SETTLED_CYCLES = 3         # frames in a row behind the radar's running ones: the race is on again
+
+SILENCE_AFTER_FRAMES = 30  # control frames (0.3 s) openpilot has held a standstill before the radar is silenced
+
+RESUME_PRESS_FRAMES = 30   # 0.3 s of RES, the driver's presses are 0.13 to 0.19 s
+RESUME_RETRY_FRAMES = 200  # from one press to the next while the radar still isn't engaged
+RESUME_MAX_PRESSES = 3
+
+
+def crz_info_engaged(dat: bytes) -> bool:
+  """ACC_ACTIVE (bit 33)"""
+  return bool(dat[4] & 0x02)
+
+
+def crz_info_set_allowed(dat: bytes) -> bool:
+  """ACC_SET_ALLOWED (bit 34): the brake is up and the radar takes a SET or RES"""
+  return bool(dat[4] & 0x04)
+
+
+def crz_info_plain(dat: bytes) -> bool:
+  """The radar's frame of plain cruise, engaged or standby: status 0x01 without bit 44 or bit 53"""
+  return dat[0] == STATUS_NORMAL and not dat[5] & 0x10 and not dat[6] & 0x20
+
+
+class RaceFrames:
+  """The counters of openpilot's frames behind the radar's frame of this control frame, and the radar's hard braking"""
+  def __init__(self):
+    self.reset()
+
+  def reset(self) -> None:
+    self.power_on = 0  # of the radar's power-on frames since its restart
+    self.cycles = 0    # frames in a row sent behind the radar's running ones
+    self.radar_priority = False
+    self.radar_accel = 0.
+
+  @property
+  def settled(self) -> bool:
+    return self.cycles >= SETTLED_CYCLES
+
+  def update(self, stock_frame: bytes | None, frames: int = 1) -> list[int]:
+    """stock_frame: the radar's latest CRZ_INFO of this control frame, None when none came. frames: how many came"""
+    if stock_frame is None or len(stock_frame) != 8:
+      return []
+    counter = stock_frame[6] & 0x0F
+    if stock_frame[0] == STATUS_POWER_ON:
+      self.power_on += max(frames, 1)
+      self.cycles = 0
+      if self.power_on >= POWER_ON_FRAMES:
+        return [(counter + 1) % 16]
+      return [(counter + 1) % 16, counter]
+    self.power_on = 0
+    if not crz_info_plain(stock_frame):
+      self.cycles = 0
+      return []
+    self.cycles += 1
+    return [(counter + 1) % 16]
+
+  def arbitrate(self, stock_frame: bytes) -> None:
+    """Whether the engaged radar brakes hard, from its frame"""
+    self.radar_accel = crz_info_accel(stock_frame)
+    if not crz_info_engaged(stock_frame) or self.radar_accel > BRAKE_PRIORITY_OFF:
+      self.radar_priority = False
+    elif self.radar_accel < BRAKE_PRIORITY_ON:
+      self.radar_priority = True
+
+  def limit(self, accel: float) -> float:
+    """openpilot's command, or the lower of the two while the engaged radar brakes hard"""
+    return min(accel, self.radar_accel) if self.radar_priority else accel
+
+
+class HoldSilence:
+  """HOLD_SILENCE's stop: when the radar is silenced for a hold, and when it is given back for the launch"""
+  IDLE, SILENCE, RETURN = range(3)
+
+  def __init__(self):
+    self.state = self.IDLE
+    self.held_frames = 0     # openpilot holding at a standstill, in a row
+    self.stopped_frames = 0  # of this standstill
+    self.intent = 0          # the plan asking to go, as longcontrol.py counts it
+    self.radar_stop = False  # the radar set its own stop bits at this standstill: its stop, the body holds it
+
+  @property
+  def active(self) -> bool:
+    return self.state != self.IDLE
+
+  @property
+  def want_silence(self) -> bool:
+    return self.state == self.SILENCE
+
+  @property
+  def returning(self) -> bool:
+    return self.state == self.RETURN
+
+  def update(self, on: bool, standstill: bool, holding: bool, radar_stop: bool, radar_alive: bool, race_settled: bool,
+             plan: float, gas_pressed: bool) -> None:
+    """Every control frame. on: the test runs and openpilot is engaged. holding: openpilot's long control holds the
+    stop. radar_stop: the radar's frame of this control frame has a stop bit. plan: the acceleration asked for"""
+    if not standstill:
+      self.stopped_frames, self.radar_stop = 0, False
+    else:
+      self.stopped_frames += 1
+      self.radar_stop = self.radar_stop or radar_stop
+    if not on:
+      self.state, self.held_frames, self.intent = self.IDLE, 0, 0
+      return
+
+    if self.state == self.IDLE:
+      self.held_frames = self.held_frames + 1 if (standstill and holding) else 0
+      if self.held_frames >= SILENCE_AFTER_FRAMES and radar_alive and not self.radar_stop:
+        self.state, self.intent = self.SILENCE, 0
+    elif self.state == self.SILENCE:
+      # the launch is held back from long control while the radar is away, so its release is counted here
+      threshold = RELEASE_EARLY_ACCEL if self.stopped_frames <= RELEASE_EARLY_FRAMES else 0.
+      if plan > threshold:
+        self.intent += RELEASE_FAST_WEIGHT if plan > RELEASE_FAST_ACCEL else 1
+      else:
+        self.intent = 0
+      if gas_pressed or not standstill or self.intent >= LAUNCH_INTENT_COUNT:
+        self.state = self.RETURN
+    # given back: a launch called off is a hold again, and the radar is silenced again after SILENCE_AFTER_FRAMES
+    elif radar_alive and race_settled:
+      self.state, self.held_frames = self.IDLE, 0
+
+
+class AutoResume:
+  """HOLD_SILENCE: RES for the driver once the restarted radar takes it, so its MRCC joins the cruise still engaged"""
+  def __init__(self):
+    self.reset()
+
+  def reset(self) -> None:
+    self.since: int | None = None  # control frames since the press under way began
+    self.presses = 0
+
+  def update(self, on: bool, stock_frame: bytes | None) -> bool:
+    """on: openpilot's frames run behind the radar's and the car moves. True while RES is to be pressed"""
+    radar_in = stock_frame is not None and (crz_info_engaged(stock_frame) or not crz_info_plain(stock_frame))
+    if not on or radar_in:
+      self.reset()
+      return False
+    if self.since is None:
+      if stock_frame is None or not crz_info_set_allowed(stock_frame) or self.presses >= RESUME_MAX_PRESSES:
+        return False
+      self.since = 0
+      self.presses += 1
+    self.since += 1
+    if self.since > RESUME_RETRY_FRAMES:
+      self.since = None
+      return False
+    return self.since <= RESUME_PRESS_FRAMES

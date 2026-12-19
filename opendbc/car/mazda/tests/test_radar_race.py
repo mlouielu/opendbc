@@ -1,0 +1,388 @@
+import unittest
+
+from opendbc.can import CANPacker
+from opendbc.car.mazda import mazdacan
+from opendbc.car.mazda.radar_race import (HOLD_SILENCE, POWER_ON_FRAMES, RACE, RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES,
+                                          RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES, AutoResume, HoldSilence, RaceFrames)
+from opendbc.car.mazda.radar_takeover import UDS_DEFAULT_SESSION, UDS_PROGRAMMING_SESSION
+from opendbc.car.mazda.tests.test_mazda_long import MazdaCar, accel_raw
+
+PACKER = CANPacker("mazda_2017")
+
+
+def radar_frame(counter=0, engaged=False, accel=0., status=0x01, set_allowed=True, stopping=False) -> bytes:
+  dat = bytearray(mazdacan.create_crz_info(PACKER, 0, counter, engaged, set_allowed, False, accel, stopping, False)[1])
+  dat[0] = status
+  dat[7] = mazdacan.crz_info_inverted_sum(dat)
+  return bytes(dat)
+
+
+class TestRaceFrames(unittest.TestCase):
+  def test_one_further_than_the_radars_counter(self):
+    race = RaceFrames()
+    for c in (3, 4, 15):
+      self.assertEqual([(c + 1) % 16], race.update(radar_frame(c)))
+      self.assertEqual([(c + 1) % 16], race.update(radar_frame(c, engaged=True)))
+    self.assertEqual([], race.update(None))
+
+  def test_nothing_behind_a_frame_that_isnt_plain_cruise(self):
+    race = RaceFrames()
+    race.update(radar_frame(1))
+    self.assertEqual([], race.update(radar_frame(2, status=0x8D)))
+    self.assertEqual(0, race.cycles)
+    bit53 = bytearray(radar_frame(3))
+    bit53[6] |= 0x20
+    self.assertEqual([], race.update(bytes(bit53)))
+    bit44 = bytearray(radar_frame(3))
+    bit44[5] |= 0x10
+    self.assertEqual([], race.update(bytes(bit44)))
+
+  def test_the_restart_leaves_the_pcm_on_the_radars_next_counter(self):
+    race = RaceFrames()
+    for _ in range(POWER_ON_FRAMES - 1):
+      self.assertEqual([1, 0], race.update(radar_frame(0, status=0x03)))  # the next power-on frame (0) is a repeat
+      self.assertFalse(race.settled)
+    self.assertEqual([1], race.update(radar_frame(0, status=0x03)))  # and so is the first running frame (1)
+    for c in (1, 2, 3):
+      self.assertEqual([c + 1], race.update(radar_frame(c)))
+    self.assertTrue(race.settled)
+
+  def test_two_power_on_frames_in_one_control_frame_count_as_two(self):
+    race = RaceFrames()
+    for _ in range(6):
+      race.update(radar_frame(0, status=0x03), frames=2)
+    self.assertEqual([1], race.update(radar_frame(0, status=0x03)))
+
+  def test_the_engaged_radars_hard_brake_has_priority(self):
+    race = RaceFrames()
+    race.arbitrate(radar_frame(engaged=True, accel=-0.5))
+    self.assertEqual(0.5, race.limit(0.5))
+    race.arbitrate(radar_frame(engaged=True, accel=-2.))
+    self.assertAlmostEqual(-2., race.limit(0.5), delta=0.002)
+    self.assertEqual(-3., race.limit(-3.))
+    race.arbitrate(radar_frame(engaged=True, accel=-1.2))  # still under the way out
+    self.assertAlmostEqual(-1.2, race.limit(0.5), delta=0.002)
+    race.arbitrate(radar_frame(engaged=True, accel=-0.9))
+    self.assertEqual(0.5, race.limit(0.5))
+    # a radar in standby commands nothing
+    race.arbitrate(radar_frame(engaged=True, accel=-2.))
+    race.arbitrate(radar_frame())
+    self.assertEqual(0.5, race.limit(0.5))
+
+
+class TestHoldSilence(unittest.TestCase):
+  def hold(self, h, n=1, **kw):
+    args = dict(on=True, standstill=True, holding=True, radar_stop=False, radar_alive=True, race_settled=True, plan=-0.5,
+                gas_pressed=False)
+    args.update(kw)
+    for _ in range(n):
+      h.update(**args)
+
+  def silenced(self):
+    h = HoldSilence()
+    self.hold(h, SILENCE_AFTER_FRAMES)
+    self.assertTrue(h.want_silence)
+    return h
+
+  def test_silenced_once_openpilot_has_held_a_standstill(self):
+    h = HoldSilence()
+    self.hold(h, SILENCE_AFTER_FRAMES - 1)
+    self.assertFalse(h.active)
+    self.hold(h)
+    self.assertTrue(h.want_silence)
+
+  def test_not_moving_not_without_a_hold_and_not_when_off(self):
+    for kw in (dict(standstill=False), dict(holding=False), dict(on=False)):
+      h = HoldSilence()
+      self.hold(h, 5 * SILENCE_AFTER_FRAMES, **kw)
+      self.assertFalse(h.active, kw)
+
+  def test_the_radars_own_stop_is_left_to_it(self):
+    h = HoldSilence()
+    self.hold(h, 5, radar_stop=True)
+    self.hold(h, 5 * SILENCE_AFTER_FRAMES)  # for the rest of this standstill
+    self.assertFalse(h.active)
+    self.hold(h, 1, standstill=False, holding=False)
+    self.hold(h, SILENCE_AFTER_FRAMES)
+    self.assertTrue(h.want_silence)
+
+  def test_given_back_when_the_plan_asks_to_go(self):
+    h = self.silenced()
+    self.hold(h, 500, radar_alive=False, race_settled=False)
+    self.assertTrue(h.want_silence)
+    self.hold(h, 19, radar_alive=False, race_settled=False, plan=0.1)
+    self.assertTrue(h.want_silence)
+    self.hold(h, 1, radar_alive=False, race_settled=False, plan=0.1)
+    self.assertTrue(h.returning)
+    # and the launch is the race's again once openpilot's frames run behind the radar's
+    self.hold(h, 50, radar_alive=False, race_settled=False, plan=0.5)
+    self.assertTrue(h.returning)
+    self.hold(h, 1, radar_alive=True, race_settled=False, plan=0.5)
+    self.assertTrue(h.returning)
+    self.hold(h, 1, plan=0.5)
+    self.assertFalse(h.active)
+
+  def test_a_firm_plan_is_given_back_sooner(self):
+    h = self.silenced()
+    self.hold(h, 200, radar_alive=False)
+    self.hold(h, 5, radar_alive=False, plan=0.5)
+    self.assertTrue(h.returning)
+
+  def test_given_back_for_the_gas_and_when_the_car_rolls(self):
+    for kw in (dict(gas_pressed=True), dict(standstill=False)):
+      h = self.silenced()
+      self.hold(h, 1, radar_alive=False, **kw)
+      self.assertTrue(h.returning, kw)
+
+  def test_disengaging_ends_it(self):
+    h = self.silenced()
+    self.hold(h, 1, on=False)
+    self.assertFalse(h.active)
+
+  def test_a_launch_called_off_is_silenced_again(self):
+    h = self.silenced()
+    self.hold(h, 200, radar_alive=False)
+    self.hold(h, 20, radar_alive=False, plan=0.1)
+    self.hold(h, 1, plan=0.1)
+    self.assertFalse(h.active)
+    self.hold(h, SILENCE_AFTER_FRAMES)
+    self.assertTrue(h.want_silence)
+
+
+class TestAutoResume(unittest.TestCase):
+  def test_res_once_the_radar_takes_it(self):
+    r = AutoResume()
+    self.assertFalse(r.update(True, radar_frame(set_allowed=False)))
+    pressed = [r.update(True, radar_frame()) for _ in range(RESUME_RETRY_FRAMES)]
+    self.assertEqual(RESUME_PRESS_FRAMES, sum(pressed))
+    self.assertTrue(all(pressed[:RESUME_PRESS_FRAMES]))
+
+  def test_a_frame_without_the_radars_goes_on_with_the_press(self):
+    r = AutoResume()
+    self.assertTrue(r.update(True, radar_frame()))
+    self.assertTrue(r.update(True, None))
+
+  def test_done_when_the_radar_engages(self):
+    r = AutoResume()
+    self.assertTrue(r.update(True, radar_frame()))
+    self.assertFalse(r.update(True, radar_frame(engaged=True)))
+    self.assertEqual(0, r.presses)
+
+  def test_a_few_presses_at_most(self):
+    r = AutoResume()
+    pressed = [r.update(True, radar_frame()) for _ in range(10 * RESUME_RETRY_FRAMES)]
+    self.assertEqual(RESUME_MAX_PRESSES * RESUME_PRESS_FRAMES, sum(pressed))
+
+  def test_not_while_off(self):
+    r = AutoResume()
+    self.assertFalse(r.update(False, radar_frame()))
+
+
+class RaceCar(MazdaCar):
+  """The car with a radar that restarts as logged (13 power-on frames with the counter at 0, then running from 1, in
+  standby), and a PCM that takes a CRZ_INFO when its counter differs from the last it took"""
+  def __init__(self, mode):
+    super().__init__()
+    self.CI.CC.race_test_mode = mode
+    self.CI.CC.radar_release_requested = True  # as card sets it until a held distance+: the radar keeps the bus
+    self.acc_active = True
+    self.radar_engaged = True
+    self.radar_stopping = False  # the radar's own stop bits
+    self.radar_counter = 0
+    self.power_on_left = 0
+    self.pcm_counter: int | None = None
+    self.pcm_took: list[tuple[int, bytes, bool]] = []  # (frame, dat, the radar's)
+    self.enabled: list[bool] = []
+
+  def rx_msgs(self):
+    was_talking = self.radar_talking
+    msgs = super().rx_msgs()
+    if self.radar_talking and not was_talking:
+      self.power_on_left, self.radar_counter, self.radar_engaged = POWER_ON_FRAMES, 0, False
+    self.radar_now = None
+    for i, (addr, _, bus) in enumerate(msgs):
+      if addr == 0x21b and bus == 0:
+        if self.power_on_left:
+          self.power_on_left -= 1
+          self.radar_now = radar_frame(0, status=0x03, set_allowed=False)
+        else:
+          self.radar_counter = (self.radar_counter + 1) % 16
+          self.radar_now = radar_frame(self.radar_counter, self.radar_engaged, self.radar_accel, stopping=self.radar_stopping)
+        msgs[i] = (addr, self.radar_now, bus)
+    return msgs
+
+  def step(self, n=1, **cc):
+    for _ in range(n):
+      frame = self.frame
+      super().step(1, **cc)
+      own = [dat for f, addr, dat, bus in self.sends if f == frame and addr == 0x21b and bus == 0]
+      for dat, radar in ([(self.radar_now, True)] if self.radar_now is not None else []) + [(d, False) for d in own]:
+        if dat[6] & 0x0F != self.pcm_counter:
+          self.pcm_counter = dat[6] & 0x0F
+          self.pcm_took.append((frame, dat, radar))
+      self.enabled.append(self.CS.cruiseState.enabled)
+    return self.CS
+
+  def took_radars(self, since=0):
+    return [f for f, _, radar in self.pcm_took if radar and f >= since]
+
+
+class TestRace(unittest.TestCase):
+  """RACE on the car: openpilot's own engaged frame behind each of the radar's"""
+  def test_own_frame_behind_each_radar_frame(self):
+    car = RaceCar(RACE)
+    car.speed_kph = 60.
+    car.step(400, accel=0.5)
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
+    own = car.sent(0x21b, bus=0)
+    self.assertGreater(len(own), 150)
+    self.assertEqual([], car.sent(0x21b, bus=2))
+    self.assertEqual([], car.sent(0x21c))
+    for _, _, dat, _ in own:
+      self.assertTrue(dat[4] & 0x02)  # ACC_ACTIVE
+      self.assertEqual(mazdacan.crz_info_inverted_sum(dat), dat[7])
+    self.assertAlmostEqual(4096 + 512, accel_raw(own[-1][2]), delta=1)
+    self.assertAlmostEqual(0.5, car.actuators.accel, delta=0.002)
+    self.assertEqual([], car.took_radars(since=own[0][0] + 1))
+
+  def test_behind_a_radar_in_standby_too(self):
+    car = RaceCar(RACE)
+    car.speed_kph = 60.
+    car.radar_engaged = False  # the PCM's cruise is engaged, the radar's isn't
+    car.step(400, accel=0.5)
+    own = car.sent(0x21b, bus=0)
+    self.assertGreater(len(own), 150)
+    self.assertTrue(own[-1][2][4] & 0x02)
+    self.assertAlmostEqual(4096 + 512, accel_raw(own[-1][2]), delta=1)
+    self.assertEqual([], car.took_radars(since=own[0][0] + 1))
+
+  def test_openpilots_stop_bits_at_its_stop(self):
+    car = RaceCar(RACE)
+    car.speed_kph = 0.
+    car.step(300, accel=-0.5, stopping=True)
+    dat = car.sent(0x21b, bus=0)[-1][2]
+    self.assertTrue(dat[5] & 0x04 and dat[6] & 0x10)  # STOPPING, STOPPING_2
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))  # the radar is never silenced in this mode
+
+  def test_the_radars_hard_brake_wins(self):
+    car = RaceCar(RACE)
+    car.speed_kph = 60.
+    car.step(400, accel=0.5)
+    car.radar_accel = -3.0
+    car.step(4, accel=0.5)
+    self.assertAlmostEqual(4096 - 3072, accel_raw(car.sent(0x21b, bus=0)[-1][2]), delta=1)
+
+  def test_nothing_with_the_brake_stock_aeb_or_disengaged(self):
+    for change in ("brake", "stock_aeb", "disable"):
+      car = RaceCar(RACE)
+      car.speed_kph = 60.
+      car.step(300, accel=0.5)
+      sent = len(car.sent(0x21b))
+      if change == "disable":
+        car.step(50, enabled=False)
+      else:
+        setattr(car, change, True)
+        car.step(50, accel=0.5)
+      self.assertEqual(sent, len(car.sent(0x21b)), change)
+
+  def test_off_by_default_and_while_openpilot_is_to_own_the_radar(self):
+    car = RaceCar(0)
+    car.speed_kph = 60.
+    car.step(300, accel=0.5)
+    self.assertEqual([], car.sent(0x21b))
+    car = RaceCar(RACE)
+    car.CI.CC.radar_release_requested = False
+    car.speed_kph = 60.
+    car.step(300, accel=0.5)
+    self.assertEqual([], car.sent(0x21b))
+
+
+class TestHoldSilenceOnTheCar(unittest.TestCase):
+  """HOLD_SILENCE on the car: the radar silenced for openpilot's hold and given back for the launch, the cruise
+  engaged throughout"""
+  def held(self):
+    car = RaceCar(HOLD_SILENCE)
+    car.speed_kph = 0.
+    car.step(400, accel=-0.5, stopping=True)
+    return car
+
+  def test_the_radar_is_silenced_for_the_hold_with_cruise_engaged(self):
+    car = self.held()
+    self.assertEqual(1, len(car.sent(0x764, dat=UDS_PROGRAMMING_SESSION)))
+    self.assertFalse(car.radar_talking)
+    self.assertTrue(car.radar.owned)
+    self.assertTrue(all(car.enabled[150:]))
+    self.assertEqual([], car.sent(0x9d))  # no CANCEL
+    for bus in (0, 2):
+      dat = car.sent(0x21b, bus=bus)[-1][2]
+      self.assertTrue(dat[4] & 0x02)
+      self.assertTrue(dat[5] & 0x04 and dat[6] & 0x10)
+    # the PCM saw openpilot's engaged frames without a break longer than the radar's own period
+    frames = [f for f, _, radar in car.pcm_took if not radar]
+    self.assertLessEqual(max(b - a for a, b in zip(frames, frames[1:], strict=False)), 4)
+    self.assertEqual([], car.took_radars(since=frames[0] + 1))
+
+  def test_given_back_for_the_launch_and_the_pcm_takes_none_of_the_radars_frames(self):
+    car = self.held()
+    start = car.frame
+    car.step(300, accel=0.5)
+    self.assertEqual(1, len(car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=start)))
+    self.assertTrue(car.radar_talking)
+    self.assertFalse(car.radar_engaged)
+    self.assertTrue(all(car.enabled[start:]))
+    self.assertEqual([], car.sent(0x9d))
+    self.assertEqual([], car.took_radars(since=start))
+    self.assertFalse(car.CI.CC.hold_silence.active)
+    # the launch followed, behind the radar's standby frames
+    dat = car.sent(0x21b, bus=0)[-1][2]
+    self.assertTrue(dat[4] & 0x02)
+    self.assertFalse(dat[5] & 0x04)
+    self.assertGreater(accel_raw(dat), 4096)
+    self.assertEqual([], [s for s in car.sent(0x21b, bus=2) if s[0] > car.frame - 100])
+
+  def test_no_launch_before_the_radar_is_back(self):
+    car = self.held()
+    start = car.frame
+    car.step(300, accel=0.5)
+    back = next(f for f, _, dat, bus in car.sent(0x21b, bus=0, since=start) if not dat[5] & 0x04)
+    talk = car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=start)[0][0] + 9
+    self.assertGreater(back, talk + 2 * POWER_ON_FRAMES)
+
+  def test_res_for_the_radar_once_moving(self):
+    car = self.held()
+    car.step(300, accel=0.5)
+    self.assertEqual([], car.sent(0x9d))
+    car.speed_kph = 20.
+    car.step(100, accel=0.5)
+    res = car.sent(0x9d)
+    self.assertGreater(len(res), 0)
+    self.assertTrue(all(dat[0] & 0x04 for _, _, dat, _ in res))  # RES, never CANCEL
+    car.radar_engaged = True
+    sent = len(res)
+    car.step(300, accel=0.5)
+    self.assertLessEqual(len(car.sent(0x9d)) - sent, 1)
+
+  def test_the_brake_ends_it_and_the_radar_returns(self):
+    car = self.held()
+    car.brake, car.acc_active = True, False
+    car.step(300, enabled=False)
+    self.assertTrue(car.radar_talking)
+    self.assertFalse(car.CI.CC.hold_silence.active)
+
+  def test_switched_off_while_silenced_is_an_ordinary_hand_back(self):
+    car = self.held()
+    car.CI.CC.race_test_mode = 0
+    car.step(30, accel=-0.5, stopping=True)
+    self.assertGreater(len(car.sent(0x9d)), 0)  # CANCEL first
+    self.assertTrue(all(dat[0] & 0x01 for _, _, dat, _ in car.sent(0x9d)))
+
+  def test_the_radars_own_stop_isnt_silenced(self):
+    car = RaceCar(HOLD_SILENCE)
+    car.speed_kph = 0.
+    car.radar_stopping = True
+    car.step(400, accel=-0.5, stopping=True)
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
+
+
+if __name__ == "__main__":
+  unittest.main()

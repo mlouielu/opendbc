@@ -201,9 +201,10 @@ class CameraFaultPopup:
 
 
 def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: bool, distance_bars: int,
-                    lead_distance: int, cam_laneinfo: dict | None, hands_on_warning: bool):
+                    lead_distance: int, cam_laneinfo: dict | None, hands_on_warning: bool, sbs_off: bool = False):
   """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest.
-  cam_laneinfo: the camera's CAM_LANEINFO, None before one came"""
+  cam_laneinfo: the camera's CAM_LANEINFO, None before one came. sbs_off: the driver switched SBS off, which the radar
+  shows the cluster as SBS_SCBS_OFF (its SBS/SCBS OFF lamp)"""
   # the radar relays the camera's LAS state (bits 1-0), lane status (bits 10-8) and HBC lamp (bits 14-13) to the
   # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Its
   # camera faults too, at the same bits (route 8f): LAS_FAULT (40) as FSC_MALFUNCTION and CAMERA_BLINDED (42) as
@@ -219,6 +220,7 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
     "NEW_SIGNAL_3": cam_laneinfo["BIT2"],
     "NO_ERR_BIT": cam_laneinfo["NO_ERR_BIT"],
     **{msg: cam_laneinfo[fault] for fault, msg in CRZ_CTRL_FAULT_MSG.items()},
+    "SBS_SCBS_OFF": sbs_off,
     "NEW_SIGNAL_8": 1,
     "CRZ_ACTIVE": engaged,
     "CRZ_AVAILABLE": engaged or armed,

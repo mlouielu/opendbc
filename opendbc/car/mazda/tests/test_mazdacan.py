@@ -109,6 +109,14 @@ class TestRadarFrames(unittest.TestCase):
     self.assertEqual(1, popup.update(cam)["CAMERA_BLINDED"])
     self.assertEqual(0, popup.update(cam)["LAS_FAULT"])
 
+  def test_crz_ctrl_sbs_off(self):
+    # the radar's SBS/SCBS OFF lamp, b7, for the driver's setting; nothing else changes
+    on = int.from_bytes(self.crz_ctrl(armed=True), "little")
+    off = int.from_bytes(mazdacan.create_crz_ctrl(self.packer, 0, False, True, False, 2, 0, None, False, sbs_off=True)[1],
+                         "little")
+    self.assertEqual(0, on & (1 << 7))
+    self.assertEqual(1 << 7, on ^ off)
+
   def test_crz_ctrl_relays_no_fault_before_the_camera_msg(self):
     raw = int.from_bytes(self.crz_ctrl(armed=True, cam=None), "little")
     self.assertEqual(0, raw & ((1 << 40) | (1 << 42)))

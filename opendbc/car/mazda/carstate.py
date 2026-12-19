@@ -139,9 +139,9 @@ class CarState(CarStateBase):
       self.stock_aeb = cp_cam.vl["CAM_PEDESTRIAN"]["AEB_NOT_ENGAGED"] == 0
 
     if self.CP.openpilotLongitudinalControl:
-      # the camera's copy of the SBS setting: 2 on in every frame of seven drives (4a to 60), 1 off by the DBC, which
-      # no drive has shown. Only the setting: nothing known says the camera or the radar has failed. Off only once
-      # the msg has come, as its signals read 0 before
+      # the camera's copy of the SBS setting: 2 on, 1 off (five toggles, routes 83 and 84), which the radar follows
+      # into CRZ_CTRL SBS_SCBS_OFF 18-30 ms later. Only the setting: nothing known says the camera or the radar has
+      # failed. Off only once the msg has come, as its signals read 0 before
       self.sbs_off = cp_cam.ts_nanos["CAM_SETTINGS"]["SBS_SCBC"] > 0 and cp_cam.vl["CAM_SETTINGS"]["SBS_SCBC"] != 2
 
     # cruise control button events: distance, inc, and dec

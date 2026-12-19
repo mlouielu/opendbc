@@ -276,7 +276,7 @@ class CarController(CarControllerBase):
         can_sends.append((addr, dat, bus))
         addr, dat, _ = mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
                                                 CC.hudControl.leadDistanceBars, self.lead_distance, cam_laneinfo,
-                                                steer_required)
+                                                steer_required, CS.sbs_off)
         can_sends.append((addr, self.crz_ctrl_replay.crz_ctrl(self.aeb_replay.crz_ctrl(dat)), bus))
       self.crz_info_counter = (self.crz_info_counter + 1) % 16
       self.aeb_replay.next_cycle()

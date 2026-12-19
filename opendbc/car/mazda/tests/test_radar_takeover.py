@@ -1,7 +1,8 @@
 import unittest
 
-from opendbc.car.mazda.radar_takeover import (ATTEMPT_BUDGET_FRAMES, UDS_DEFAULT_SESSION, UDS_PROGRAMMING_SESSION, UDS_TESTER_PRESENT,
-                                              CameraSettle, MainSwitch, RadarObservation, RadarState, RadarTakeover, UdsReply)
+from opendbc.car.mazda.radar_takeover import (ATTEMPT_BUDGET_FRAMES, UDS_DEFAULT_SESSION, UDS_MIN_GAP_FRAMES, UDS_PERIOD_FRAMES,
+                                              UDS_PROGRAMMING_SESSION, UDS_TESTER_PRESENT, CameraSettle, MainSwitch, RadarObservation,
+                                              RadarState, RadarTakeover, UdsReply)
 
 PROGRAMMING_ACK = UdsReply(0x06, 0x50, 0x02, 0x00)
 DEFAULT_ACK = UdsReply(0x06, 0x50, 0x01, 0x00)
@@ -395,6 +396,46 @@ class TestRadarTakeover(unittest.TestCase):
     self.assertFalse(car.takeover.release_confirmed)
     self.assertFalse(car.takeover.silenced_once)
     self.assertEqual(2, len(car.sent(UDS_PROGRAMMING_SESSION)))
+
+  def test_fast_release(self):
+    # the first request of a release P2server_max after the last tester present, whenever the release comes
+    for after in range(1, UDS_PERIOD_FRAMES + 1):
+      car = RadarCar()
+      car.takeover.fast_release = True
+      self.take_over(car)
+      car.step(200)
+      while car.uds[-1] != (car.frame - 1, UDS_TESTER_PRESENT):
+        car.step()
+      car.step(after - 1)
+      car.release = True
+      start, present = car.frame, car.uds[-1][0]
+      car.step(40)
+      defaults = car.sent(UDS_DEFAULT_SESSION)
+      self.assertEqual(max(start, present + UDS_MIN_GAP_FRAMES), defaults[0], after)
+      self.assertEqual(1, len(defaults), after)
+      self.assertEqual(RadarState.STOCK, car.state, after)
+
+  def test_fast_release_repeats_at_the_period(self):
+    car = RadarCar(responsive=False)
+    car.takeover.fast_release = True
+    self.take_over(car)
+    car.step(203)
+    car.release = True
+    car.step(170)
+    defaults = car.sent(UDS_DEFAULT_SESSION)
+    self.assertGreaterEqual(len(defaults), 3)
+    self.assertEqual([defaults[0] + UDS_PERIOD_FRAMES * i for i in range(len(defaults))], defaults)
+
+  def test_fast_release_only_from_a_silenced_radar(self):
+    # undoing a programming request in flight waits out the period as ever
+    car = RadarCar(responsive=False)
+    car.takeover.fast_release = True
+    car.settle()
+    car.step(10)
+    self.assertEqual(RadarState.REQUESTING, car.state)
+    car.release = True
+    car.step(60)
+    self.assertEqual(car.sent(UDS_PROGRAMMING_SESSION)[-1] + UDS_PERIOD_FRAMES, car.sent(UDS_DEFAULT_SESSION)[0])
 
   def test_release_timeout(self):
     car = RadarCar(responsive=False)

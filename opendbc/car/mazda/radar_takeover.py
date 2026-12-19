@@ -28,6 +28,9 @@ CAMERA_FRESH_FRAMES = 150
 CAMERA_SETTLE_FRAMES = 100
 
 UDS_PERIOD_FRAMES = 50        # at most one UDS msg every 0.5 s, well within the radar's ~5 s S3 timeout
+# the least from one request to the next: P3client_phys >= P2server_max (ISO 14229-2), and the radar's session
+# response gives its P2server_max as 50 ms (06 50 02 00 32 01 F4)
+UDS_MIN_GAP_FRAMES = 5
 ATTEMPT_BUDGET_FRAMES = 1000  # 10 s for a silencing or a release
 RESTORE_CONFIRM_FRAMES = 10   # the radar must talk for 0.1 s before it counts as back
 
@@ -164,6 +167,10 @@ class RadarTakeover:
     # developer only, set by the car controller (radar_race.py, HOLD_SILENCE): the radar may be silenced, parked,
     # with cruise engaged, and the car state keeps that cruise as openpilot's while the radar goes and returns
     self.allow_engaged = False
+    # developer only, set by the car controller (radar_race.py): the first default session request of a release goes
+    # out UDS_MIN_GAP_FRAMES after the last tester present, not a whole period after. Its repeats keep the period
+    self.fast_release = False
+    self.released_from_owned = False  # this release began with the radar silenced
 
   @property
   def release_confirmed(self) -> bool:
@@ -252,6 +259,7 @@ class RadarTakeover:
     return self.camera.settled and self.bus_healthy and not self.stock_cruise_engaged and (parked or self._moving_allowed(max_speed_kph))
 
   def _enter(self, state: RadarState) -> None:
+    self.released_from_owned = state == RadarState.RESTORING and self.state == RadarState.OWNED
     self.state = state
     self.dwell_frames = 0
     if state in (RadarState.STOCK, RadarState.REQUESTING):
@@ -264,8 +272,8 @@ class RadarTakeover:
     if state == RadarState.STOCK:
       self.frames_on = False
 
-  def _uds(self, msg: bytes) -> bytes | None:
-    if self.frames_since_uds < UDS_PERIOD_FRAMES:
+  def _uds(self, msg: bytes, min_gap: int = UDS_PERIOD_FRAMES) -> bytes | None:
+    if self.frames_since_uds < min_gap:
       return None
     self.frames_since_uds = 0
     if msg == UDS_PROGRAMMING_SESSION:
@@ -342,7 +350,9 @@ class RadarTakeover:
         if self.dwell_frames >= ATTEMPT_BUDGET_FRAMES:
           self.release_result = ReleaseResult.TIMED_OUT
         if not self.release_timed_out and not (self.default_session_requested and self.alive):
-          uds = self._uds(UDS_DEFAULT_SESSION)
+          # developer only (fast_release): the first request of a release doesn't wait out the tester present's period
+          first = self.fast_release and self.released_from_owned and not self.default_session_requested
+          uds = self._uds(UDS_DEFAULT_SESSION, UDS_MIN_GAP_FRAMES if first else UDS_PERIOD_FRAMES)
 
     if self.state == RadarState.OWNED:
       if self.frames_since_uds >= UDS_PERIOD_FRAMES:

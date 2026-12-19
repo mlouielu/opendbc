@@ -91,6 +91,7 @@ class CarController(CarControllerBase):
     self.cancel_prev = False
     self.moving_index = 0  # the next of MOVING_COMBOS
     self.stop_interleave = StopInterleave()
+    self.camera_fault_popup = mazdacan.CameraFaultPopup()
 
   @property
   def radar_released(self) -> bool:
@@ -266,6 +267,7 @@ class CarController(CarControllerBase):
 
     # in the radar's place, from the frame openpilot takes over: CRZ_INFO and CRZ_CTRL at 50 Hz, the rest at 10 Hz
     if self.radar_msg_frames % 2 == 0:
+      cam_laneinfo = self.camera_fault_popup.update(CS.cam_laneinfo)
       for bus in RADAR_BUSES:
         addr, dat, _ = mazdacan.create_crz_info(self.packer, bus, self.crz_info_counter, engaged, CS.main_on,
                                                 CS.out.brakePressed, cmd.accel, cmd.stopping, cmd.resume_unlatching)
@@ -273,7 +275,7 @@ class CarController(CarControllerBase):
         self.stop_interleave.sent(bus, dat)
         can_sends.append((addr, dat, bus))
         addr, dat, _ = mazdacan.create_crz_ctrl(self.packer, bus, engaged, CS.main_on, cmd.body_holding,
-                                                CC.hudControl.leadDistanceBars, self.lead_distance, CS.cam_laneinfo,
+                                                CC.hudControl.leadDistanceBars, self.lead_distance, cam_laneinfo,
                                                 steer_required)
         can_sends.append((addr, self.crz_ctrl_replay.crz_ctrl(self.aeb_replay.crz_ctrl(dat)), bus))
       self.crz_info_counter = (self.crz_info_counter + 1) % 16

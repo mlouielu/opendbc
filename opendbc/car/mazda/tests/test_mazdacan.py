@@ -97,6 +97,18 @@ class TestRadarFrames(unittest.TestCase):
       raw = int.from_bytes(self.crz_ctrl(armed=True, cam=cam), "little")
       self.assertEqual((las, lanes, hbc), (raw & 3, (raw >> 8) & 7, (raw >> 13) & 3), (las, lanes, hbc))
 
+  def test_camera_fault_popup(self):
+    # the radar's pop-up: on with the camera's fault for 5.3 s, then off while the camera's stays on, again after a clear
+    popup = mazdacan.CameraFaultPopup()
+    self.assertIsNone(popup.update(None))
+    cam = {"LAS_FAULT": 0, "CAMERA_BLINDED": 1, "LANE_STATUS": 2}
+    shown = [popup.update(cam)["CAMERA_BLINDED"] for _ in range(400)]
+    self.assertEqual([1] * mazdacan.CAMERA_FAULT_POPUP_FRAMES + [0] * (400 - mazdacan.CAMERA_FAULT_POPUP_FRAMES), shown)
+    self.assertEqual(2, popup.update(cam)["LANE_STATUS"])
+    self.assertEqual(0, popup.update({**cam, "CAMERA_BLINDED": 0})["CAMERA_BLINDED"])
+    self.assertEqual(1, popup.update(cam)["CAMERA_BLINDED"])
+    self.assertEqual(0, popup.update(cam)["LAS_FAULT"])
+
   def test_crz_ctrl_relays_no_fault_before_the_camera_msg(self):
     raw = int.from_bytes(self.crz_ctrl(armed=True, cam=None), "little")
     self.assertEqual(0, raw & ((1 << 40) | (1 << 42)))

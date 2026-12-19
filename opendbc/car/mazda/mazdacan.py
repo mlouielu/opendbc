@@ -166,6 +166,35 @@ def create_crz_info(packer, bus: int, counter: int, engaged: bool, armed: bool, 
   return addr, bytes(dat), bus
 
 
+# the radar's CRZ_CTRL LAS_FAULT and CAMERA_BLINDED are a pop-up, not the camera's state: set from the camera's fault for
+# 5.11 to 5.33 s, then clear while the camera's stays on (3 of 3 CX-5 commaCarSegments episodes, the camera's lasting
+# the whole minute), and never without it (0 of 9.2 million frames)
+CAMERA_FAULT_POPUP_FRAMES = 265  # CRZ_CTRL frames, 5.3 s at 50 Hz
+CAMERA_FAULTS = ("LAS_FAULT", "CAMERA_BLINDED")
+
+
+class CameraFaultPopup:
+  """The camera's faults as the radar relays them: each on CRZ_CTRL for CAMERA_FAULT_POPUP_FRAMES from the CAM_LANEINFO
+  frame it comes on in (or the first one seen), and again only after the camera has cleared it"""
+  def __init__(self):
+    self.on = dict.fromkeys(CAMERA_FAULTS, False)
+    self.left = dict.fromkeys(CAMERA_FAULTS, 0)
+
+  def update(self, cam_laneinfo: dict | None) -> dict | None:
+    """Once per CRZ_CTRL frame. Returns cam_laneinfo with the faults as the radar would send them"""
+    if cam_laneinfo is None:
+      return None
+    out = dict(cam_laneinfo)
+    for name in CAMERA_FAULTS:
+      on = bool(cam_laneinfo[name])
+      if on and not self.on[name]:
+        self.left[name] = CAMERA_FAULT_POPUP_FRAMES
+      self.on[name] = on
+      out[name] = int(on and self.left[name] > 0)
+      self.left[name] = max(self.left[name] - 1, 0) if on else 0
+    return out
+
+
 def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: bool, distance_bars: int,
                     lead_distance: int, cam_laneinfo: dict | None, hands_on_warning: bool):
   """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest.
@@ -173,8 +202,8 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
   # the radar relays the camera's LAS state (bits 1-0), lane status (bits 10-8) and HBC lamp (bits 14-13) to the
   # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Its
   # camera faults too, the same bits (route 8f): LAS_FAULT (40) for 'FSC malfunction' and CAMERA_BLINDED (42) for the
-  # SBS/SCBS malfunction with the HBC warning, which the cluster shows only from here. Without the camera's msg, its
-  # usual standby: LAS 2, lanes 1, no fault
+  # SBS/SCBS malfunction with the HBC warning, which the cluster shows only from here, as a pop-up: pass cam_laneinfo
+  # through CameraFaultPopup. Without the camera's msg, its usual standby: LAS 2, lanes 1, no fault
   if cam_laneinfo is None:
     cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 0, "NO_ERR_BIT": 0,
                     "LAS_FAULT": 0, "CAMERA_BLINDED": 0}

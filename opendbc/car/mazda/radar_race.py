@@ -35,6 +35,11 @@ STOP_BITS_KEPT (5)  LAUNCH_FIRST, and openpilot's frames don't change when the b
   order: the bits dropped with the ramp of a never-held stop, and the pulse 0.3 s later if the body still holds.
   The launch is first, as LAUNCH_FIRST, so that openpilot's are the only frames on the bus while this is tried: a
   returning radar's have no stop bits. For the same reason only at the stop the radar is silenced for.
+STOP_BITS_RADAR_ON (6)  RACE with the stop bits kept and upstream's launch decision, the radar never silenced. RACE
+  already holds its stops on the stop bits: the radar's frames, without them, keep the body from latching (22 s of
+  stop bits on route 9a, the hold that clicked, and one that slid). This adds that the bits and the stopping command
+  stay if the body latches all the same, at any stop openpilot holds, with STOP_BITS_KEPT's release, and that the
+  stop is let go on the plan's first frame asking to go.
 
 From the plan's first frame asking to go to the unlatch pulse, at a body-held stop (the simulated car of
 tests/test_radar_race.py, TestLaunchOrder, with the radar's restart as logged, below): HOLD_SILENCE 0.57 to 1.28 s
@@ -73,7 +78,7 @@ behind the radar's frames.
 On the road (routes 97 to 9b): the PCM keeps its cruise through a silencing and the return, and the body takes the
 hold 3.35 to 4.1 s after the radar goes quiet. The restarted radar stays in standby without ACC_SET_ALLOWED while
 the PCM's cruise is on, so AutoResume hasn't pressed yet. Still untested: a launch by openpilot's pulse from a
-body-held stop, every launch so far began with the gas. RADAR_FIRST, LAUNCH_FIRST and STOP_BITS_KEPT haven't been on
+body-held stop, every launch so far began with the gas. RADAR_FIRST and the modes after it haven't been on
 the road. In LAUNCH_FIRST and STOP_BITS_KEPT the radar restarts with the car rolling and openpilot's command positive, where HOLD_SILENCE had it
 parked and held: the PCM then takes the frame pairs at twice the rate with a command to go in them.
 """
@@ -81,9 +86,10 @@ from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_AC
                                            RELEASE_FAST_WEIGHT)
 from opendbc.car.mazda.radar_shadow import BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, crz_info_accel
 
-OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT = range(6)
+OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON = range(7)
 SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT)
-FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT)  # the stop is let go on the plan's first frame asking to go
+# the stop is let go on the plan's first frame asking to go
+FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON)
 LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT)  # the launch is openpilot's with the radar still silent
 
 STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0

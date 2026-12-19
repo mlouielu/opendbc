@@ -2,10 +2,10 @@ import unittest
 
 from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
-from opendbc.car.mazda.longcontrol import PULSE_FRAMES
+from opendbc.car.mazda.longcontrol import BITS_ONLY_FRAMES, PULSE_FRAMES
 from opendbc.car.mazda.radar_race import (HOLD_SILENCE, LAUNCH_FIRST, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
                                           RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES,
-                                          SILENCING_MODES, AutoResume, Engagement, HoldSilence, RaceFrames)
+                                          SILENCING_MODES, STOP_BITS_KEPT, AutoResume, Engagement, HoldSilence, RaceFrames)
 from opendbc.car.mazda.radar_takeover import UDS_DEFAULT_SESSION, UDS_MIN_GAP_FRAMES, UDS_PROGRAMMING_SESSION
 from opendbc.car.mazda.tests.test_mazda_long import MazdaCar, accel_raw
 
@@ -655,6 +655,80 @@ class TestLaunchOrder(unittest.TestCase):
     self.assertTrue(car.radar_talking)
     self.assertEqual([], [dat for _, _, dat, _ in car.sent(0x21b, bus=0, since=start) if dat[6] & 0x40])
     self.assertEqual([], car.took_radars(since=start))
+
+
+class TestStopBitsKept(unittest.TestCase):
+  """STOP_BITS_KEPT on the car: openpilot's frames keep their stop bits and command on a hold the body has latched,
+  the release drops them first and pulses only if the body still holds, the radar comes back once the car rolls"""
+  BITS_LET_GO, ROLLS = 14, 47
+
+  def held(self):
+    car = RaceCar(STOP_BITS_KEPT).radar_long_up()
+    car.speed_kph = 0.
+    car.step(400, accel=-0.5, stopping=True)
+    before = car.sent(0x21b, bus=0)[-1][2]
+    car.body_hold = True
+    car.step(300, accel=-0.5, stopping=True)
+    self.assertTrue(car.radar.owned)
+    return car, before
+
+  def launch(self, car, lets_go_on_the_bits):
+    go = car.frame
+    left = None
+    for _ in range(400):
+      car.step(1, accel=0.3)
+      pulses = [f for f, _, dat, _ in car.sent(0x21b, bus=0, since=go) if dat[6] & 0x40]
+      if left is None and car.body_hold and (pulses and car.frame - pulses[0] >= TestLaunchOrder.BODY_LETS_GO or
+                                             lets_go_on_the_bits and car.frame - go >= self.BITS_LET_GO):
+        car.body_hold, left = False, car.frame
+      if left is not None and car.frame - left == self.ROLLS:
+        car.speed_kph = 3.
+    return go, left
+
+  def test_the_frame_stays_when_the_body_latches(self):
+    car, before = self.held()
+    frames = [dat for _, _, dat, _ in car.sent(0x21b, bus=0, since=car.frame - 200)]
+    self.assertTrue(all(dat[5] & 0x04 and not dat[6] & 0x40 for dat in frames))
+    self.assertEqual({accel_raw(before)}, {accel_raw(dat) for dat in frames})
+    self.assertEqual(4096 - 512, accel_raw(before))  # -0.5, not the raw -1 of stock's body hold
+    self.assertFalse(car.radar_talking)
+    self.assertTrue(all(car.enabled[-300:]))
+
+  def test_the_bits_dropped_let_the_body_go(self):
+    car, _ = self.held()
+    go, left = self.launch(car, True)
+    own = car.sent(0x21b, bus=0, since=go)
+    self.assertFalse(any(dat[5] & 0x04 or dat[6] & 0x40 for _, _, dat, _ in own))  # dropped at once, no pulse
+    default = car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=go)
+    self.assertEqual(1, len(default))
+    self.assertGreaterEqual(default[0][0], left + self.ROLLS)  # the radar once the car rolls
+    self.assertTrue(car.radar_talking)
+    self.assertTrue(all(car.enabled[go:]))
+    self.assertEqual([], car.took_radars(since=go))
+
+  def test_the_pulse_when_the_body_still_holds(self):
+    car, _ = self.held()
+    go, left = self.launch(car, False)
+    own = car.sent(0x21b, bus=0, since=go)
+    pulses = [f for f, _, dat, _ in own if dat[6] & 0x40]
+    self.assertEqual(PULSE_FRAMES // 2, len(pulses))
+    self.assertAlmostEqual(go + BITS_ONLY_FRAMES, pulses[0], delta=2)
+    self.assertFalse(any(dat[5] & 0x04 for _, _, dat, _ in own))
+    self.assertEqual(1, len(car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=go)))
+    self.assertTrue(car.radar_talking)
+    self.assertTrue(all(car.enabled[go:]))
+    self.assertEqual([], car.took_radars(since=go))
+
+  def test_only_at_the_stop_the_radar_is_silenced_for(self):
+    # the radar's own stop: its frames drop the stop bits at the latch, and so do openpilot's behind them
+    car = RaceCar(STOP_BITS_KEPT).radar_long_up()
+    car.speed_kph = 0.
+    car.radar_stopping = True
+    car.step(400, accel=-0.5, stopping=True)
+    car.body_hold = True
+    car.step(100, accel=-0.5, stopping=True)
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
+    self.assertFalse(car.sent(0x21b, bus=0)[-1][2][5] & 0x04)
 
 
 class TestWayOut(unittest.TestCase):

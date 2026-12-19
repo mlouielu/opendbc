@@ -1,6 +1,6 @@
 import unittest
 
-from opendbc.car.mazda.longcontrol import ACCEL_RAW, BODY_HOLD_ACCEL, NEVER_HELD_RELEASE_ACCEL, LongControl
+from opendbc.car.mazda.longcontrol import ACCEL_RAW, BITS_ONLY_FRAMES, BODY_HOLD_ACCEL, NEVER_HELD_RELEASE_ACCEL, REPULSE_FRAMES, LongControl
 
 
 def raw(accel):
@@ -249,6 +249,98 @@ class TestStopAndGo(unittest.TestCase):
     cmd = d.step()
     self.assertTrue(cmd.stopping)
     self.assertFalse(cmd.body_holding)
+
+
+class TestStopBitsKept(unittest.TestCase):
+  """keep_stop_bits, developer only: the frame of a hold doesn't change when the body latches it, and the release
+  tries the stop bits dropped before the pulse"""
+  def held(self):
+    d = Drive()
+    d.lc.keep_stop_bits = True
+    d.lc.launch_intent_count = 1
+    d.stop()
+    d.step(300)
+    before = d.step()
+    d.body_hold = True
+    d.step(10)
+    return d, before
+
+  def test_the_frame_stays_when_the_body_latches(self):
+    d, before = self.held()
+    cmd = d.step(500)
+    self.assertTrue(cmd.stopping)
+    self.assertTrue(cmd.body_holding)
+    self.assertFalse(cmd.resume_unlatching)
+    self.assertEqual(raw(before.accel), raw(cmd.accel))
+    self.assertLess(raw(cmd.accel), -1)
+
+  def test_the_bits_dropped_let_the_body_go(self):
+    d, _ = self.held()
+    d.plan, d.stopping = 0.2, False
+    cmd = d.step()
+    self.assertFalse(cmd.stopping)
+    self.assertFalse(cmd.resume_unlatching)
+    self.assertEqual(NEVER_HELD_RELEASE_ACCEL, cmd.accel)  # as a stop the body never held
+    d.step(13)
+    d.body_hold = False  # 0.14 s, as the hold it hadn't latched
+    cmd = d.step(300)
+    self.assertFalse(any(c.resume_unlatching for _, c in d.wire))
+    self.assertGreater(cmd.accel, d.plan)  # still stopped: the breakaway climb
+
+  def test_the_pulse_when_the_body_still_holds(self):
+    d, _ = self.held()
+    d.plan, d.stopping = 0.2, False
+    go = d.frame
+    d.step(BITS_ONLY_FRAMES + REPULSE_FRAMES - 10)
+    pulse = [f for f, c in d.wire if c.resume_unlatching]
+    self.assertEqual(9, len(pulse))
+    self.assertAlmostEqual(go + BITS_ONLY_FRAMES, pulse[0], delta=2)
+    # from the pulse on it is the body-held release: raw -1 until the body lets go
+    self.assertTrue(all(raw(c.accel) == -1 for f, c in d.wire if f >= pulse[0]))
+    self.assertFalse(any(c.stopping for f, c in d.wire if f >= go))
+    d.body_hold = False
+    cmd = d.step(100)
+    self.assertGreater(raw(cmd.accel), -1)
+    self.assertEqual(9, len([1 for _, c in d.wire if c.resume_unlatching]))
+
+  def test_one_more_pulse_and_never_a_third(self):
+    d, _ = self.held()
+    d.plan, d.stopping = 0.2, False
+    go = d.frame
+    d.step(600)  # the body never lets go
+    pulses = [f for f, c in d.wire if c.resume_unlatching]
+    self.assertEqual(18, len(pulses))
+    self.assertAlmostEqual(go + BITS_ONLY_FRAMES, pulses[0], delta=2)
+    self.assertAlmostEqual(REPULSE_FRAMES, pulses[9] - pulses[0], delta=2)
+
+  def test_called_off_before_the_pulse_is_the_hold_again(self):
+    d, before = self.held()
+    d.plan, d.stopping = 0.2, False
+    d.step(10)
+    d.plan, d.stopping = -1.0, True
+    cmd = d.step(200)
+    self.assertTrue(cmd.stopping)
+    self.assertLess(raw(cmd.accel), -1)
+    self.assertFalse(any(c.resume_unlatching for _, c in d.wire))
+
+  def test_the_gas_gets_no_pulse(self):
+    d, _ = self.held()
+    d.gas = True
+    cmd = d.step(100)
+    self.assertFalse(cmd.stopping)
+    self.assertFalse(any(c.resume_unlatching for _, c in d.wire))
+
+  def test_a_stop_the_body_hasnt_latched_is_let_go_as_ever(self):
+    d = Drive()
+    d.lc.keep_stop_bits = True
+    d.lc.launch_intent_count = 1
+    d.stop()
+    d.step(100)
+    d.plan, d.stopping = 0.5, False
+    cmd = d.step()
+    self.assertEqual(NEVER_HELD_RELEASE_ACCEL, cmd.accel)
+    d.step(200)
+    self.assertFalse(any(c.resume_unlatching for _, c in d.wire))
 
 
 class TestCommandShaping(unittest.TestCase):

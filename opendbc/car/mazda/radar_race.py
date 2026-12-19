@@ -27,6 +27,14 @@ RADAR_FIRST (3)  HOLD_SILENCE with upstream's launch decision and less waiting. 
 LAUNCH_FIRST (4)  RADAR_FIRST, but the launch doesn't wait for the radar. Still silent, openpilot lets the stop go as
   openpilot-only mode does (the unlatch pulse, then its command), and the radar is released once the car rolls. A
   launch called off before that is a hold again with the radar still silent.
+STOP_BITS_KEPT (5)  LAUNCH_FIRST, and openpilot's frames don't change when the body latches the hold: the stop bits
+  and the stopping command stay until the release (longcontrol.py, keep_stop_bits), where stock drops them and
+  relaxes its command within a frame or two of the latch. No route has more than 2 frames of both, so what the body
+  does under them isn't known: whether it keeps the hold, whether the bits dropped let it go as they do a hold it
+  hasn't latched (0.14 s, route 5f), and whether it still takes the pulse after. The release tries them in that
+  order: the bits dropped with the ramp of a never-held stop, and the pulse 0.3 s later if the body still holds.
+  The launch is first, as LAUNCH_FIRST, so that openpilot's are the only frames on the bus while this is tried: a
+  returning radar's have no stop bits. For the same reason only at the stop the radar is silenced for.
 
 From the plan's first frame asking to go to the unlatch pulse, at a body-held stop (the simulated car of
 tests/test_radar_race.py, TestLaunchOrder, with the radar's restart as logged, below): HOLD_SILENCE 0.57 to 1.28 s
@@ -65,17 +73,18 @@ behind the radar's frames.
 On the road (routes 97 to 9b): the PCM keeps its cruise through a silencing and the return, and the body takes the
 hold 3.35 to 4.1 s after the radar goes quiet. The restarted radar stays in standby without ACC_SET_ALLOWED while
 the PCM's cruise is on, so AutoResume hasn't pressed yet. Still untested: a launch by openpilot's pulse from a
-body-held stop, every launch so far began with the gas. RADAR_FIRST and LAUNCH_FIRST haven't been on the road. In
-LAUNCH_FIRST the radar restarts with the car rolling and openpilot's command positive, where HOLD_SILENCE had it
+body-held stop, every launch so far began with the gas. RADAR_FIRST, LAUNCH_FIRST and STOP_BITS_KEPT haven't been on
+the road. In LAUNCH_FIRST and STOP_BITS_KEPT the radar restarts with the car rolling and openpilot's command positive, where HOLD_SILENCE had it
 parked and held: the PCM then takes the frame pairs at twice the rate with a command to go in them.
 """
 from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_ACCEL, RELEASE_EARLY_FRAMES, RELEASE_FAST_ACCEL,
                                            RELEASE_FAST_WEIGHT)
 from opendbc.car.mazda.radar_shadow import BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, crz_info_accel
 
-OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST = range(5)
-SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST)
-FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST)  # the stop is let go on the plan's first frame asking to go
+OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT = range(6)
+SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT)
+FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT)  # the stop is let go on the plan's first frame asking to go
+LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT)  # the launch is openpilot's with the radar still silent
 
 STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0
 POWER_ON_FRAMES = 13       # the radar's status 0x03 frames after a restart, counter 0
@@ -184,7 +193,7 @@ class HoldSilence:
 
   def __init__(self):
     self.launch_intent_count = LAUNCH_INTENT_COUNT  # 1 in FIRST_FRAME_MODES
-    self.launch_first = False  # LAUNCH_FIRST: given back once the car rolls, the launch is openpilot's before that
+    self.launch_first = False  # LAUNCH_FIRST_MODES: given back once the car rolls, the launch is openpilot's before that
     self.state = self.IDLE
     self.held_frames = 0     # openpilot holding at a standstill, in a row
     self.stopped_frames = 0  # of this standstill

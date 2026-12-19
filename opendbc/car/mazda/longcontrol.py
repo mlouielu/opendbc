@@ -24,6 +24,10 @@ PULSE_ACCEL_MAX = 250 * ACCEL_RAW        # the command's ceiling while RESUME_UN
 
 PULSE_FRAMES = 18             # 0.18 s, 9 CRZ_INFO msgs
 REPULSE_FRAMES = 100          # the body still holds 1 s after a pulse: one more pulse, never a third
+# keep_stop_bits: the body still holds 0.3 s after the stop bits were dropped at it: the pulse after all. HEURISTIC:
+# twice the 0.14 s a hold the body hadn't latched took to go once the bits dropped (route 5f), and the body answers a
+# pulse in 0.02 to 0.03 s. One event, nothing says how long a latched body would take, if it lets go at all
+BITS_ONLY_FRAMES = 30
 LAUNCH_INTENT_COUNT = 20     # the plan must ask to go for 0.2 s
 RELEASE_FAST_ACCEL = 0.3     # a plan over this counts RELEASE_FAST_WEIGHT per frame toward LAUNCH_INTENT_COUNT,
 RELEASE_FAST_WEIGHT = 4      # though only 1 while a RESUME_UNLATCHING pulse is playing
@@ -62,6 +66,12 @@ class LongControl:
     # frames the plan must ask to go before a stop is let go. Developer only (radar_race.py): 1 there, as upstream's
     # long control leaves its stopping state on the planner's first frame without shouldStop
     self.launch_intent_count = LAUNCH_INTENT_COUNT
+    # developer only (radar_race.py, STOP_BITS_KEPT): the stop bits and the stopping command stay on a stop the body
+    # has latched, until the release. Dropping them is then tried as the release, with the ramp of a stop the body
+    # never held. Only if the body still holds BITS_ONLY_FRAMES later it is the body-held release after all: the
+    # pulse, the command back at raw -1 until the body lets go. Stock never held them past the latch: untested on
+    # the car
+    self.keep_stop_bits = False
     self.reset()
 
   def reset(self):
@@ -78,6 +88,7 @@ class LongControl:
     self.pulse_frames = 0  # left to play
     self.pulses = 0        # sent for this release
     self.repulse_frames = 0
+    self.bits_only = False  # keep_stop_bits: this release dropped the stop bits at a latched body, no pulse yet
 
     self.ramp: float | None = None
     self.ramp_frames = 0
@@ -129,6 +140,7 @@ class LongControl:
       self.release_debounce = 0
     if not standstill:
       self.stopped_frames = 0
+      self.bits_only = False
     else:
       if not self.stopped_frames:
         self.held_at_stop = self.holding  # whether this stop was being held as the car came to rest
@@ -154,35 +166,45 @@ class LongControl:
     if holding and not self.holding:
       self.pulses = 0
       self.ramp = None
+      self.bits_only = False
 
     if self.holding and not holding and standstill and not release_by_gas:
       # release from a standstill: a body-held stop is let go only by a pulse
       if body_has_hold and self.pulse_frames == 0 and self.pulses == 0:
-        self.pulse_frames = PULSE_FRAMES
-        self.pulses = 1
         self.repulse_frames = 0
-      self.ramp = BODY_HOLD_ACCEL if body_has_hold else NEVER_HELD_RELEASE_ACCEL
+        if self.keep_stop_bits:
+          self.bits_only = True
+        else:
+          self.pulse_frames = PULSE_FRAMES
+          self.pulses = 1
+      self.ramp_body_held = body_has_hold and not self.bits_only
+      self.ramp = BODY_HOLD_ACCEL if self.ramp_body_held else NEVER_HELD_RELEASE_ACCEL
       self.ramp_frames = 0
-      self.ramp_body_held = body_has_hold
     elif self.ramp is not None:
       self._update_ramp(plan, standstill, body_hold)
 
-    # the body still holds a second after the pulse: once more
-    if self.pulses == 1 and standstill and not holding and not gas_pressed and body_hold:
+    # the body still holds a second after the pulse: once more. keep_stop_bits: or BITS_ONLY_FRAMES after the stop
+    # bits were dropped at it: the first pulse
+    if (self.pulses == 1 or self.bits_only) and standstill and not holding and not gas_pressed and body_hold:
       self.repulse_frames += 1
-      if self.repulse_frames >= REPULSE_FRAMES and self.pulse_frames == 0:
+      if self.repulse_frames >= (BITS_ONLY_FRAMES if self.bits_only else REPULSE_FRAMES) and self.pulse_frames == 0:
         self.pulse_frames = PULSE_FRAMES
-        self.pulses = 2
+        self.pulses += 1
+        self.repulse_frames = 0
+        if self.bits_only:
+          self.bits_only = False
+          self.ramp, self.ramp_frames, self.ramp_body_held = BODY_HOLD_ACCEL, 0, True
     else:
       self.repulse_frames = 0
 
-    stop_bits = holding and not body_has_hold and self.pulse_frames == 0
+    latched = body_has_hold and not self.keep_stop_bits  # the stop is the body's: stock's relaxed frame
+    stop_bits = holding and not latched and self.pulse_frames == 0
 
     shaped = self._follow_plan(plan, v_ego)
     if not long_active:
       accel = 0.  # driver override: stay engaged on the wire with a neutral command
       self.ramp = None
-    elif body_has_hold:
+    elif latched:
       accel = BODY_HOLD_ACCEL
     elif stop_bits:
       # never rise while stopping

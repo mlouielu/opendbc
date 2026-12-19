@@ -166,9 +166,10 @@ def create_crz_info(packer, bus: int, counter: int, engaged: bool, armed: bool, 
   return addr, bytes(dat), bus
 
 
-# the radar's CRZ_CTRL LAS_FAULT and CAMERA_BLINDED are a pop-up, not the camera's state: set from the camera's fault for
-# 5.11 to 5.33 s, then clear while the camera's stays on (3 of 3 CX-5 commaCarSegments episodes, the camera's lasting
-# the whole minute), and never without it (0 of 9.2 million frames)
+# the radar's CRZ_CTRL LAS_FAULT and CAMERA_BLINDED are a pop-up, not the camera's state: set with the camera's fault and
+# clear 5.11 to 5.33 s later while the camera's stays on (the 3 CX-5 commaCarSegments faults seen to start, all at
+# power-on), off in the 29 mid-route segments a fault fills from before their start, never without it (0 of 9.2 million
+# frames). A shorter fault is followed and held 0.5 s after it clears (route 8f: 4.5 s in, 4.97 to 4.99 s out)
 CAMERA_FAULT_POPUP_FRAMES = 265  # CRZ_CTRL frames, 5.3 s at 50 Hz
 CAMERA_FAULTS = ("LAS_FAULT", "CAMERA_BLINDED")
 

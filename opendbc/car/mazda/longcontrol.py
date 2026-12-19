@@ -59,6 +59,9 @@ class LongCommand:
 
 class LongControl:
   def __init__(self):
+    # frames the plan must ask to go before a stop is let go. Developer only (radar_race.py): 1 there, as upstream's
+    # long control leaves its stopping state on the planner's first frame without shouldStop
+    self.launch_intent_count = LAUNCH_INTENT_COUNT
     self.reset()
 
   def reset(self):
@@ -145,7 +148,7 @@ class LongControl:
           self.release_debounce += RELEASE_FAST_WEIGHT if fast else 1
         else:
           self.release_debounce = 0
-        self.released = self.release_debounce >= LAUNCH_INTENT_COUNT
+        self.released = self.release_debounce >= self.launch_intent_count
 
     holding = (stopping or standstill) and not self.released
     if holding and not self.holding:

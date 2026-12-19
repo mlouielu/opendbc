@@ -179,6 +179,19 @@ class TestStopAndGo(unittest.TestCase):
     cmd = d.step()
     self.assertTrue(cmd.resume_unlatching)
 
+  def test_a_launch_count_of_one_releases_on_the_first_frame(self):
+    d = Drive()
+    d.lc.launch_intent_count = 1
+    d.body_takes_hold()
+    d.plan, d.stopping = 0., False
+    self.assertTrue(d.step(50).body_holding)
+    d.plan = 0.05
+    self.assertTrue(d.step().resume_unlatching)
+    # and the count outlives a disengagement
+    d.engaged = False
+    d.step()
+    self.assertEqual(1, d.lc.launch_intent_count)
+
   def test_early_threshold(self):
     # arriving at a stop, a small plan doesn't release in the first second
     d = Drive()

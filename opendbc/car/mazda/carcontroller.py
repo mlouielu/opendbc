@@ -214,8 +214,8 @@ class CarController(CarControllerBase):
     # PCM's cruise does
     race_ended = race_mode != OFF and self.race_engagement.ended
     self.hold_silence.update(race_mode == HOLD_SILENCE and race_on, CS.out.standstill, self.long_control.holding,
-                             stock is not None and crz_info_radar_stop(stock), self.radar.alive, self.race.settled,
-                             CC.actuators.accel, CS.out.gasPressed)
+                             stock is not None and crz_info_radar_stop(stock), self.radar.alive,
+                             self.radar.state == RadarState.STOCK, self.race.settled, CC.actuators.accel, CS.out.gasPressed)
     hold = self.hold_silence
     self.radar.allow_engaged = hold.active  # the car state reads it too
     release = self.radar_release_requested and not self.handback_waits_on_cruise(CS)

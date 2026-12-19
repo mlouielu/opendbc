@@ -39,6 +39,7 @@ class MazdaCar:
     self.CS = None
     self.actuators = None
     self.pending: list[tuple[int, str]] = []
+    self.events: list[tuple[int, str]] = []  # (frame, what the radar did)
 
   def rx_msgs(self):
     p, f = self.packer, self.frame
@@ -72,6 +73,7 @@ class MazdaCar:
       msgs.append(p.make_can_msg("CAM_LANEINFO", 2, {"NO_ERR_BIT": self.camera_booting}))
     for at, event in [e for e in self.pending if e[0] <= f]:
       self.pending.remove((at, event))
+      self.events.append((f, event))
       if event == "ack_programming":
         msgs.append((0x76c, bytes.fromhex("065002003201F400"), 0))
       elif event == "silence":

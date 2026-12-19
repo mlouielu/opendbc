@@ -42,9 +42,15 @@ Advanced PID Control, 2006; hysteresis after Liberzon, Switching in Systems and 
 BRAKE_PRIORITY_ON the frame carries min(radar, openpilot) until the radar is back above BRAKE_PRIORITY_OFF.
 
 HEURISTIC: SILENCE_AFTER_FRAMES, SETTLED_CYCLES and the RESUME_ timings are chosen, not derived. POWER_ON_FRAMES is
-the count in every restart logged, nothing says the radar keeps to it. Untested on the road: whether the PCM keeps
-its cruise through a silencing, whether the body keeps its hold once the radar's standby frames are back, and what
-the radar does about a cruise it didn't start.
+the count in every restart logged, nothing says the radar keeps to it. RADAR_UP_FRAMES is the ~12 s a restarted
+radar takes before it accepts a SET, and a margin: one event says a radar silenced while it starts up comes back
+faulted (route 98, 0.36 s after its return), nothing says how long it needs. Until then a stop is held as in RACE,
+behind the radar's frames.
+
+On the road (routes 97 to 9b): the PCM keeps its cruise through a silencing and the return, and the body takes the
+hold 3.35 to 4.1 s after the radar goes quiet. The restarted radar stays in standby without ACC_SET_ALLOWED while
+the PCM's cruise is on, so AutoResume hasn't pressed yet. Still untested: a launch by openpilot's pulse from a
+body-held stop, every launch so far began with the gas.
 """
 from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_ACCEL, RELEASE_EARLY_FRAMES, RELEASE_FAST_ACCEL,
                                            RELEASE_FAST_WEIGHT)
@@ -58,6 +64,7 @@ RETURN_PAIR = (1, 0)       # counters of openpilot's own frames on bus 0 while t
 SETTLED_CYCLES = 3         # frames in a row behind the radar's running ones: the race is on again
 
 SILENCE_AFTER_FRAMES = 30  # control frames (0.3 s) openpilot has held a standstill before the radar is silenced
+RADAR_UP_FRAMES = 1500     # control frames (15 s) the radar has talked since its restart before it is silenced
 
 RESUME_PRESS_FRAMES = 30   # 0.3 s of RES, the driver's presses are 0.13 to 0.19 s
 RESUME_RETRY_FRAMES = 200  # from one press to the next while the radar still isn't engaged
@@ -162,6 +169,7 @@ class HoldSilence:
     self.stopped_frames = 0  # of this standstill
     self.intent = 0          # the plan asking to go, as longcontrol.py counts it
     self.radar_stop = False  # the radar set its own stop bits at this standstill: its stop, the body holds it
+    self.radar_up = 0        # control frames the radar has talked with no takeover under way, up to RADAR_UP_FRAMES
 
   @property
   def active(self) -> bool:
@@ -175,10 +183,12 @@ class HoldSilence:
   def returning(self) -> bool:
     return self.state == self.RETURN
 
-  def update(self, on: bool, standstill: bool, holding: bool, radar_stop: bool, radar_alive: bool, race_settled: bool,
-             plan: float, gas_pressed: bool) -> None:
+  def update(self, on: bool, standstill: bool, holding: bool, radar_stop: bool, radar_alive: bool, radar_stock: bool,
+             race_settled: bool, plan: float, gas_pressed: bool) -> None:
     """Every control frame. on: the test runs and openpilot is engaged. holding: openpilot's long control holds the
-    stop. radar_stop: the radar's frame of this control frame has a stop bit. plan: the acceleration asked for"""
+    stop. radar_stop: the radar's frame of this control frame has a stop bit. radar_stock: no takeover or release of
+    the radar is under way (radar_takeover.py, STOCK). plan: the acceleration asked for"""
+    self.radar_up = min(self.radar_up + 1, RADAR_UP_FRAMES) if (radar_alive and radar_stock) else 0
     if not standstill:
       self.stopped_frames, self.radar_stop = 0, False
     else:
@@ -190,7 +200,9 @@ class HoldSilence:
 
     if self.state == self.IDLE:
       self.held_frames = self.held_frames + 1 if (standstill and holding) else 0
-      if self.held_frames >= SILENCE_AFTER_FRAMES and radar_alive and not self.radar_stop:
+      # not a radar still starting up: silenced again 0.36 s after its return it came back with its faults set for
+      # the rest of the drive (route 98)
+      if self.held_frames >= SILENCE_AFTER_FRAMES and self.radar_up >= RADAR_UP_FRAMES and not self.radar_stop:
         self.state, self.intent = self.SILENCE, 0
     elif self.state == self.SILENCE:
       # the launch is held back from long control while the radar is away, so its release is counted here
@@ -201,8 +213,9 @@ class HoldSilence:
         self.intent = 0
       if gas_pressed or not standstill or self.intent >= LAUNCH_INTENT_COUNT:
         self.state = self.RETURN
-    # given back: a launch called off is a hold again, and the radar is silenced again after SILENCE_AFTER_FRAMES
-    elif radar_alive and race_settled:
+    # given back once the release is through, not while a radar just asked to go quiet still talks (route 98: the
+    # cruise dropped for 0.55 s). A launch called off is a hold again, behind the radar's frames while it starts up
+    elif self.radar_up and race_settled:
       self.state, self.held_frames = self.IDLE, 0
 
 

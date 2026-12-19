@@ -6,7 +6,7 @@ from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.aeb_replay import MOVING_COMBOS, REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
 from opendbc.car.mazda.longcontrol import LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
-from opendbc.car.mazda.radar_race import HOLD_SILENCE, OFF, RETURN_PAIR, AutoResume, HoldSilence, RaceFrames
+from opendbc.car.mazda.radar_race import HOLD_SILENCE, OFF, RETURN_PAIR, AutoResume, Engagement, HoldSilence, RaceFrames
 from opendbc.car.mazda.radar_shadow import RadarShadow, crz_info_radar_stop
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.stop_interleave import StopInterleave
@@ -97,6 +97,7 @@ class CarController(CarControllerBase):
     self.moving_index = 0  # the next of MOVING_COMBOS
     self.stop_interleave = StopInterleave()
     self.race = RaceFrames()
+    self.race_engagement = Engagement()
     self.hold_silence = HoldSilence()
     self.auto_resume = AutoResume()
     self.resume_frames = 0
@@ -204,9 +205,11 @@ class CarController(CarControllerBase):
     can_sends = []
     stock = CS.stock_crz_info
     # developer only (radar_race.py): openpilot's own engaged frames behind the radar's, only while the radar is kept
-    # stock. Not with the brake pressed, which ends the cruise, nor while the stock system brakes for a collision
+    # stock. They end with the brake, CANCEL or the radar's own cruise, until the next SET or RES, and none goes out
+    # while the stock system brakes for a collision
     race_mode = self.race_test_mode if self.radar_release_requested and not self.radar_probe_enabled else OFF
-    race_on = race_mode != OFF and CC.enabled and not CS.out.brakePressed and not CS.stock_aeb
+    race_on = self.race_engagement.update(race_mode != OFF, CC.enabled, CS.out.brakePressed, CS.cancel_button, stock,
+                                          self.radar.alive) and not CS.stock_aeb
     self.hold_silence.update(race_mode == HOLD_SILENCE and race_on, CS.out.standstill, self.long_control.holding,
                              stock is not None and crz_info_radar_stop(stock), self.radar.alive, self.race.settled,
                              CC.actuators.accel, CS.out.gasPressed)

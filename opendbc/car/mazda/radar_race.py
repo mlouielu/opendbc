@@ -19,6 +19,12 @@ HOLD_SILENCE (2)  RACE, and at a stop openpilot holds that the radar didn't make
   ACC_SET_ALLOWED, RES is pressed for the driver so the radar's MRCC joins (AutoResume). Not at a standstill: RES
   lets go of a stop hold itself (workshop manual, stop hold control).
 
+Engagement: openpilot keeps its own engaged state for these frames. It begins with the PCM's cruise (the driver's SET
+or RES) and ends with the brake, CANCEL, the PCM's cruise, or the radar's ACC_ACTIVE falling: the radar ended its
+cruise, and its standby frames are then the only ones. Ended, nothing is sent until the PCM's cruise has ended and
+begun again. So ACC_ACTIVE at the PCM is the radar's whenever the radar decides it, and openpilot's while the radar
+has none to give (silenced, restarting, or in standby since its restart).
+
 The radar's restart (19 of 19 releases, routes 45 to 90): its first frame 70 to 90 ms after the default session
 request, 13 frames of status 0x03 with the counter held at 0, then status 0x01 with the counter running from 1.
 The PCM must take none of those, so the last counter it took has to be the one the radar's next frame carries:
@@ -70,6 +76,32 @@ def crz_info_set_allowed(dat: bytes) -> bool:
 def crz_info_plain(dat: bytes) -> bool:
   """The radar's frame of plain cruise, engaged or standby: status 0x01 without bit 44 or bit 53"""
   return dat[0] == STATUS_NORMAL and not dat[5] & 0x10 and not dat[6] & 0x20
+
+
+class Engagement:
+  """openpilot's own engaged state for the frames it sends behind the radar's"""
+  def __init__(self):
+    self.active = False
+    self.ended = False          # until the PCM's cruise has ended: no way back in without a new SET or RES
+    self.radar_engaged = False  # the radar's ACC_ACTIVE in its last plain frame
+
+  def update(self, on: bool, cruise_enabled: bool, brake_pressed: bool, cancel_pressed: bool,
+             stock_frame: bytes | None, radar_alive: bool) -> bool:
+    """Every control frame. on: a test mode runs. cruise_enabled: the PCM's cruise, as openpilot is enabled by it"""
+    radar_ended = False
+    if not radar_alive:
+      self.radar_engaged = False  # silenced: not the radar ending its cruise
+    elif stock_frame is not None and crz_info_plain(stock_frame):
+      engaged = crz_info_engaged(stock_frame)
+      radar_ended = self.radar_engaged and not engaged
+      self.radar_engaged = engaged
+    if not on or not cruise_enabled:
+      self.active = self.ended = False
+    elif brake_pressed or cancel_pressed or radar_ended:
+      self.active, self.ended = False, True
+    elif not self.ended:
+      self.active = True
+    return self.active
 
 
 class RaceFrames:

@@ -3,7 +3,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.radar_race import (HOLD_SILENCE, POWER_ON_FRAMES, RACE, RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES,
-                                          RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES, AutoResume, HoldSilence, RaceFrames)
+                                          RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES, AutoResume, Engagement, HoldSilence, RaceFrames)
 from opendbc.car.mazda.radar_takeover import UDS_DEFAULT_SESSION, UDS_PROGRAMMING_SESSION
 from opendbc.car.mazda.tests.test_mazda_long import MazdaCar, accel_raw
 
@@ -15,6 +15,49 @@ def radar_frame(counter=0, engaged=False, accel=0., status=0x01, set_allowed=Tru
   dat[0] = status
   dat[7] = mazdacan.crz_info_inverted_sum(dat)
   return bytes(dat)
+
+
+class TestEngagement(unittest.TestCase):
+  def run_frames(self, e, n=1, **kw):
+    args = dict(on=True, cruise_enabled=True, brake_pressed=False, cancel_pressed=False,
+                stock_frame=radar_frame(engaged=True), radar_alive=True)
+    args.update(kw)
+    for _ in range(n):
+      e.update(**args)
+    return e.active
+
+  def test_begins_with_the_pcms_cruise(self):
+    e = Engagement()
+    self.assertFalse(self.run_frames(e, cruise_enabled=False))
+    self.assertTrue(self.run_frames(e))
+    self.assertFalse(self.run_frames(e, on=False))
+
+  def test_the_brake_and_cancel_end_it_until_the_next_engagement(self):
+    for kw in (dict(brake_pressed=True), dict(cancel_pressed=True)):
+      e = Engagement()
+      self.run_frames(e, 10)
+      self.assertFalse(self.run_frames(e, **kw), kw)
+      self.assertFalse(self.run_frames(e, 100), kw)  # the PCM's cruise still engaged: not openpilot's again
+      self.run_frames(e, cruise_enabled=False)
+      self.assertTrue(self.run_frames(e), kw)
+
+  def test_the_radar_ending_its_cruise_ends_it(self):
+    e = Engagement()
+    self.run_frames(e, 10)
+    self.assertTrue(self.run_frames(e, stock_frame=None))
+    self.assertFalse(self.run_frames(e, stock_frame=radar_frame()))
+    self.assertFalse(self.run_frames(e, 100, stock_frame=radar_frame()))
+
+  def test_a_radar_never_engaged_ends_nothing(self):
+    e = Engagement()
+    self.assertTrue(self.run_frames(e, 100, stock_frame=radar_frame()))
+
+  def test_a_silenced_radar_back_in_standby_ends_nothing(self):
+    e = Engagement()
+    self.run_frames(e, 10)
+    self.assertTrue(self.run_frames(e, 100, stock_frame=None, radar_alive=False))
+    self.assertTrue(self.run_frames(e, 13, stock_frame=radar_frame(status=0x03)))
+    self.assertTrue(self.run_frames(e, 100, stock_frame=radar_frame()))
 
 
 class TestRaceFrames(unittest.TestCase):
@@ -284,6 +327,33 @@ class TestRace(unittest.TestCase):
         setattr(car, change, True)
         car.step(50, accel=0.5)
       self.assertEqual(sent, len(car.sent(0x21b)), change)
+
+  def test_ended_by_the_brake_until_the_next_engagement(self):
+    car = RaceCar(RACE)
+    car.speed_kph = 60.
+    car.step(300, accel=0.5)
+    car.brake = True
+    car.step(10, accel=0.5)
+    car.brake = False
+    sent = len(car.sent(0x21b))
+    car.step(100, accel=0.5)  # were the PCM's cruise still engaged
+    self.assertEqual(sent, len(car.sent(0x21b)))
+    car.acc_active = False
+    car.step(10)
+    car.acc_active = True
+    car.step(50, accel=0.5)
+    self.assertGreater(len(car.sent(0x21b)), sent)
+
+  def test_ended_when_the_radar_ends_its_cruise(self):
+    car = RaceCar(RACE)
+    car.speed_kph = 60.
+    car.step(300, accel=0.5)
+    car.radar_engaged = False
+    car.step(4, accel=0.5)
+    sent = len(car.sent(0x21b))
+    car.step(100, accel=0.5)
+    self.assertEqual(sent, len(car.sent(0x21b)))
+    self.assertGreater(len(car.took_radars(since=car.frame - 90)), 40)  # the PCM is on the radar's standby frames
 
   def test_off_by_default_and_while_openpilot_is_to_own_the_radar(self):
     car = RaceCar(0)

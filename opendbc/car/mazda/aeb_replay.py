@@ -269,7 +269,7 @@ CRZ_CTRL_COMBOS = (
                lkas_ldw=True),
   # between the LAS fault (b40) and the blinded camera (b42), never seen: 0 of 382,200 CCS frames and 0 of 40,447 of
   # our own, nor b41 in the radar's CRZ_CTRL. Route 91: the cluster shows 'System disabled due to poor outdoor
-  # visibility', from the radar's copy in its CRZ_CTRL b41 (POOR_VISIBILITY)
+  # visibility', from the radar's copy in its CRZ_CTRL b41 (FSC_POOR_VISIBILITY)
   CrzCtrlCombo("cam b41 poor visibility", 5.0, cam_flags=1 << 41),
 )
 # what CANCEL plays in turn while moving (MazdaCancelMoving): the CAM_LANEINFO bits the car may only act on at speed

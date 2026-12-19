@@ -567,7 +567,7 @@ BO_ 535 CURVE_CTRS: 8 XXX
  SG_ NEW_SIGNAL_4 : 9|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 540 CRZ_CTRL: 8 XXX
- SG_ POOR_VISIBILITY : 41|1@0+ (1,0) [0|1] "" XXX
+ SG_ FSC_POOR_VISIBILITY : 41|1@0+ (1,0) [0|1] "" XXX
  SG_ SBS_SCBS_OFF : 7|1@0+ (1,0) [0|1] "" XXX
  SG_ FSC_MALFUNCTION : 40|1@0+ (1,0) [0|1] "" XXX
  SG_ SBS_MALFUNCTION : 42|1@0+ (1,0) [0|1] "" XXX
@@ -822,8 +822,8 @@ CM_ SG_ 552 GEAR "0 Shifting, 1 P, 2 R, 3 N, 4 D";
 CM_ SG_ 552 GEAR_BOX "0 P, 14 R, 1 though 6 D for speeds, 15 Shift";
 CM_ SG_ 540 SBS_SCBS_OFF "The cluster's SBS/SCBS OFF lamp. The radar sets it when the driver switches SBS off (CAM_SETTINGS SBS_SCBC 1), 18-30 ms after the camera (routes 83, 84), and by itself for 4 to 5.4 s when it cannot run SBS (frost, routes 80, 81; two CCS power-ons)";
 CM_ SG_ 159 SBS_ON "The driver's SBS setting, 0 off: follows CAM_SETTINGS SBS_SCBC 10-100 ms later (routes 83, 84)";
-CM_ SG_ 1088 POOR_VISIBILITY "The cluster shows System disabled due to poor outdoor visibility, through the radar's CRZ_CTRL POOR_VISIBILITY (route 91, openpilot setting it). Never set by the camera in CCS or our drives";
-CM_ SG_ 540 POOR_VISIBILITY "The radar's copy of CAM_LANEINFO POOR_VISIBILITY, about 0.5 s behind: the cluster shows System disabled due to poor outdoor visibility (route 91)";
+CM_ SG_ 1088 POOR_VISIBILITY "The cluster shows System disabled due to poor outdoor visibility, through the radar's CRZ_CTRL FSC_POOR_VISIBILITY (route 91, openpilot setting it). Never set by the camera in CCS or our drives";
+CM_ SG_ 540 FSC_POOR_VISIBILITY "The radar's copy of CAM_LANEINFO POOR_VISIBILITY, about 0.5 s behind: the cluster shows System disabled due to poor outdoor visibility (route 91)";
 CM_ SG_ 540 HANDS_ON_STEER_WARN "0 no warning, b warning";
 CM_ SG_ 540 DISTANCE_SETTING "Radar distance 0: disabled, 1: 4 bars, 2: 3 bars, 3: 2 bars, 4: 1 bar";
 CM_ SG_ 1143 REAR_CT_ALERT "Rear Cross Traffic Alert";

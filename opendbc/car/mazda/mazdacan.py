@@ -170,18 +170,15 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
                     lead_distance: int, cam_laneinfo: dict | None, hands_on_warning: bool):
   """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest.
   cam_laneinfo: the camera's CAM_LANEINFO, None before one came"""
-  # the radar relays the camera's LAS state (bits 1-0), lane lines (bits 10-8) and HBC lamp (bits 14-13) to the
+  # the radar relays the camera's LAS state (bits 1-0), lane status (bits 10-8) and HBC lamp (bits 14-13) to the
   # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Without
   # the camera's msg, its usual standby: LAS 2, lanes 1
   if cam_laneinfo is None:
-    cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_LINES": 1, "BIT2": 0, "NO_ERR_BIT": 0}
-  lanes = int(cam_laneinfo["LANE_LINES"])
+    cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 0, "NO_ERR_BIT": 0}
   values = {
     "MSG_1": cam_laneinfo["LINE_VISIBLE"],
     "MSG_1_INV": cam_laneinfo["LINE_NOT_VISIBLE"],
-    "MSG_1_INV_COPY": lanes & 1,
-    "MSG_1_COPY": (lanes >> 1) & 1,
-    "NEW_SIGNAL_6": (lanes >> 2) & 1,
+    "LANE_STATUS": cam_laneinfo["LANE_STATUS"],
     "NEW_SIGNAL_3": cam_laneinfo["BIT2"],
     "NO_ERR_BIT": cam_laneinfo["NO_ERR_BIT"],
     "NEW_SIGNAL_8": 1,

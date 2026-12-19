@@ -201,9 +201,9 @@ CAM_LDW_BUZZER, CAM_LDW_LEFT, CAM_LDW_RIGHT = 1 << 56, 1 << 57, 1 << 58
 # EPS shakes the wheel. b56 with b57 / b58 alone only shows the lane on the display (route 8f, CANCEL's first two)
 CAM_HANDS_WARN = 0b111 << 49
 CAM_LDW_SOUND = 0b101 << 49
-# fields given an exact value: LAS_STATE (bits 1-0), LANE_LINES (bits 10-8), HBC_INDICATOR (bits 14-13). Never bit 6,
+# fields given an exact value: LAS_STATE (bits 1-0), LANE_STATUS (bits 10-8), HBC_INDICATOR (bits 14-13). Never bit 6,
 # the high beam request to the body
-CAM_LAS_STATE, CAM_LANE_LINES, CAM_HBC = 0b11, 0b111 << 8, 0b11 << 13
+CAM_LAS_STATE, CAM_LANE_STATUS, CAM_HBC = 0b11, 0b111 << 8, 0b11 << 13
 CAM_NIBBLE_52 = 0xF << 52
 
 
@@ -249,10 +249,10 @@ CRZ_CTRL_COMBOS = (
   cam_value("cam LAS 3 cancelled", CAM_LAS_STATE, 3),                 # LAS/LDWS OFF lamp?
   cam_value("cam LAS 1 active", CAM_LAS_STATE, 1),
   cam_value("cam LAS 0 off", CAM_LAS_STATE, 0),
-  cam_value("cam lanes 2 both", CAM_LANE_LINES, 2),
-  cam_value("cam lanes 3 left only", CAM_LANE_LINES, 3),
-  cam_value("cam lanes 4 right only", CAM_LANE_LINES, 4),
-  cam_value("cam lanes 0 none", CAM_LANE_LINES, 0),
+  cam_value("cam lanes 2 both", CAM_LANE_STATUS, 2),
+  cam_value("cam lanes 3 left only", CAM_LANE_STATUS, 3),
+  cam_value("cam lanes 4 right only", CAM_LANE_STATUS, 4),
+  cam_value("cam lanes 0 none", CAM_LANE_STATUS, 0),
   cam_value("cam HBC 1 green", CAM_HBC, 1),
   cam_value("cam HBC 3 orange", CAM_HBC, 3),
   # the lane departure display without its buzzer, and the blinded group in its two parts

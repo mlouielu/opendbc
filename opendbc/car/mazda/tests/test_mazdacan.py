@@ -81,7 +81,7 @@ class TestRadarFrames(unittest.TestCase):
 
   def test_crz_ctrl_relays(self):
     sigs = self.packer.dbc.name_to_msg["CRZ_CTRL"].sigs
-    cam = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_LINES": 1, "BIT2": 1, "NO_ERR_BIT": 0}
+    cam = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 1, "NO_ERR_BIT": 0}
     dat = self.crz_ctrl(cam=cam, warning=True)
     self.assertEqual(0x20, dat[1] & 0x20)  # bit 13
     self.assertEqual(1, sigs["HANDS_OFF_STEERING"].get_raw_value(dat))
@@ -91,7 +91,7 @@ class TestRadarFrames(unittest.TestCase):
     # bits 1-0, 10-8 and 14-13 of the camera's CAM_LANEINFO, as the radar relays them (route 84 handback: LAS 3,
     # lanes 0, HBC orange; driving: LAS 1, lanes 2; the cluster's lane display values 3 and 4)
     for las, lanes, hbc in ((2, 1, 0), (3, 0, 3), (1, 2, 1), (1, 3, 1), (1, 4, 0), (0, 0, 0)):
-      cam = {"LINE_VISIBLE": las & 1, "LINE_NOT_VISIBLE": las >> 1, "LANE_LINES": lanes, "BIT2": hbc & 1,
+      cam = {"LINE_VISIBLE": las & 1, "LINE_NOT_VISIBLE": las >> 1, "LANE_STATUS": lanes, "BIT2": hbc & 1,
              "NO_ERR_BIT": hbc >> 1}
       raw = int.from_bytes(self.crz_ctrl(armed=True, cam=cam), "little")
       self.assertEqual((las, lanes, hbc), (raw & 3, (raw >> 8) & 7, (raw >> 13) & 3), (las, lanes, hbc))

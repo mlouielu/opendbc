@@ -143,5 +143,45 @@ class TestAlertCommand(unittest.TestCase):
       self.assertEqual(raw | self.HANDS, int.from_bytes(dat, "little"), cam)
 
 
+class TestSteeringControl(unittest.TestCase):
+  # the camera's CAM_LKAS on route 8f seg 24: in a lane departure with LDWS set to vibration (LDW, bit 23), and not
+  CAM_LDW = "47668020020000E6"
+  CAM_QUIET = "B8000020020000C4"
+
+  def setUp(self):
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.mazda.interface import CarInterface
+    from opendbc.car.mazda.values import CAR
+    self.CP = CarInterface.get_params(CAR.MAZDA_CX5_2022, gen_empty_fingerprint(), [], False, False, False)
+    self.packer = CANPacker("mazda_2017")
+
+  def parse(self, dat: bytes, bus: int) -> dict:
+    cp = CANParser("mazda_2017", [("CAM_LKAS", float('nan'))], bus)
+    cp.update([(0, [(0x243, dat, bus)])])
+    return dict(cp.vl["CAM_LKAS"])
+
+  def as_camera(self, cam: str, **kw) -> bytes:
+    """openpilot's CAM_LKAS from the camera's, with the camera's own torque request and counter"""
+    lkas = self.parse(bytes.fromhex(cam), 2)
+    _, dat, bus = mazdacan.create_steering_control(self.packer, self.CP, int(lkas["CTR"]), int(lkas["LKAS_REQUEST"]),
+                                                   lkas, **kw)
+    self.assertEqual(0, bus)
+    return dat
+
+  def test_the_camera_frame_is_reproduced_vibration_and_all(self):
+    # every bit and the checksum: the camera's LDW is no longer dropped
+    for cam in (self.CAM_LDW, self.CAM_QUIET):
+      self.assertEqual(cam, self.as_camera(cam).hex().upper())
+
+  def test_the_vibration_can_be_asked_for(self):
+    # the quiet camera frame with LDW set: byte 2 bit 7, and the checksum (a sum of the bytes subtracted) 0x80 less
+    dat = self.as_camera(self.CAM_QUIET, ldw_vibration=True)
+    want = bytearray(bytes.fromhex(self.CAM_QUIET))
+    want[2] |= 0x80
+    want[7] = (want[7] - 0x80) % 256
+    self.assertEqual(bytes(want), dat)
+    self.assertEqual(1, self.parse(dat, 0)["LDW"])
+
+
 if __name__ == "__main__":
   unittest.main()

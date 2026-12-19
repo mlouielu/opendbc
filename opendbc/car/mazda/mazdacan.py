@@ -1,18 +1,21 @@
 from opendbc.car.mazda.values import Buttons, MazdaFlags
 
 
-def create_steering_control(packer, CP, frame, apply_torque, lkas):
+def create_steering_control(packer, CP, frame, apply_torque, lkas, ldw_vibration: bool = False):
+  """ldw_vibration: developer only, ask for the lane departure vibration whatever the camera does"""
 
   tmp = apply_torque + 2048
 
   lo = tmp & 0xFF
   hi = tmp >> 8
 
-  # copy values from camera
+  # copy values from camera. LDW is the camera's lane departure vibration request: the EPS shakes the wheel while it
+  # is set, with LDWS set to vibration (route 8f: 6 of 8 lane departures, 0.5 s each; with LDWS set to sound the
+  # camera asks the cluster instead, in CAM_LANEINFO). Sent as 0, the wheel never shook while openpilot steered
   b1 = int(lkas["BIT_1"])
   er1 = int(lkas["ERR_BIT_1"])
-  lnv = 0
-  ldw = 0
+  lnv = int(lkas["LINE_NOT_VISIBLE"])
+  ldw = int(lkas["LDW"] or ldw_vibration)
   er2 = int(lkas["ERR_BIT_2"])
 
   # Some older models do have these, newer models don't.

@@ -29,6 +29,16 @@ What goes in the copy:
   (longcontrol.py) from a standstill: the plan must ask to go for LAUNCH_INTENT_COUNT, a body-held stop is released
   by one pulse, and the command ramps up from the hold. The radar's frames with stop bits are still never copied:
   while it holds a stop itself, it alone launches.
+- The radar's own launch (its RESUME_UNLATCHING frames) is copied like any other frame, with its unlatch bit cleared,
+  while openpilot sends: openpilot's stop and go decide, and its own launch sends its own pulse. Two drives showed what
+  leaving those frames uncopied did. Drive 8d seg 3 at 50 s: openpilot stopped for nothing the radar saw, and from the
+  standstill on the radar sent RESUME_UNLATCHING on every other frame with no pedal or button pressed. Those frames
+  gave the PCM the radar's +1.9 m/s^2 and released the hold, each clean frame between them started the copy afresh from
+  the radar's +1.9 so it never got back to openpilot's -1.0, and the car rolled on until the driver braked. Drive 8e
+  seg 6: on the launch from the radar's own body-held stop, the copy started afresh between the radar's pulses, held
+  again at the standstill, and the body re-took the hold at each pulse (HOLD_STATE flickering 2 and 5 up to 27 times).
+  By the selector rule above, the stop is the more conservative of the two commands. While openpilot sends nothing
+  (the gas pressed, say) the radar's launch stays whole.
 - Stopping, as the radar does it, where openpilot stops and the radar doesn't (a stop sign, or a lead that was
   already standing, which the radar keeps among its stationary objects). The command alone doesn't hold the car:
   drives 88 and 89 (88 at 68.4 and 201.7 s, 89 at 85.0 and 137.6 s), copies at -1.00 without stop bits, the DSC let
@@ -60,8 +70,9 @@ radar's, and when it fits both or neither it isn't counted. So the share only sa
 differ, and nothing at a standstill, where the PCM's request is rate limited. MATCH_TOL is from the measurement:
 ACCEL_REQUEST reads 0.001 off the command and its scale differs by up to 0.002 over the range.
 
-Never sent: without the radar's engaged frame and a checksum reproduced here, on a frame with a stop or unlatch bit
-(the radar's stop and go stay whole), or when the radar's command is outside what openpilot may send. The car
+Never sent: without the radar's engaged frame and a checksum reproduced here, on a frame with a stop bit (the radar's
+stop stays whole), on one with the unlatch bit while no copy is going out (nor does such a frame start the copy), or
+when the radar's command is outside what openpilot may send. The car
 controller also sends none while the stock system brakes for a collision (carstate stock_aeb, an assumed signal).
 """
 from collections import deque
@@ -88,6 +99,24 @@ def crz_info_accel(dat: bytes) -> float:
 def crz_info_stop_bits(dat: bytes) -> bool:
   """STOPPING (bit 42), STOPPING_2 (bit 52) or RESUME_UNLATCHING (bit 54)"""
   return bool(dat[5] & 0x04 or dat[6] & 0x50)
+
+
+def crz_info_radar_stop(dat: bytes) -> bool:
+  """STOPPING (bit 42) or STOPPING_2 (bit 52)"""
+  return bool(dat[5] & 0x04 or dat[6] & 0x10)
+
+
+def crz_info_unlatching(dat: bytes) -> bool:
+  """RESUME_UNLATCHING (bit 54)"""
+  return bool(dat[6] & 0x40)
+
+
+def crz_info_no_unlatch(dat: bytes) -> bytes:
+  """The frame with RESUME_UNLATCHING (bit 54) cleared"""
+  dat = bytearray(dat)
+  dat[6] &= 0xBF
+  dat[7] = crz_info_inverted_sum(dat)
+  return bytes(dat)
 
 
 def crz_info_stop(dat: bytes) -> bytes:
@@ -220,8 +249,11 @@ class RadarShadow:
       return None
 
     radar_accel = crz_info_accel(stock_frame) if len(stock_frame) == 8 else ACCEL_MAX + 1
-    if crz_info_stop_bits(stock_frame) or not ACCEL_MIN <= radar_accel <= ACCEL_MAX:
+    if crz_info_radar_stop(stock_frame) or not ACCEL_MIN <= radar_accel <= ACCEL_MAX:
       self.stop()
+      return None
+    radar_go = crz_info_unlatching(stock_frame)
+    if radar_go and not self.active:
       return None
     self.radar_accel = radar_accel
     if not self.active:
@@ -240,6 +272,8 @@ class RadarShadow:
       self.arbiter.accel = last
       self.stop()
       return None
+    if radar_go:
+      dat = crz_info_no_unlatch(dat)
     if self.unlatch:
       dat = crz_info_unlatch(dat)
     elif self.stop_bits:

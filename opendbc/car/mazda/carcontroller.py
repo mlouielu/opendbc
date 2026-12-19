@@ -4,9 +4,10 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.aeb_replay import MOVING_COMBOS, REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
-from opendbc.car.mazda.longcontrol import LongControl
+from opendbc.car.mazda.longcontrol import LAUNCH_INTENT_COUNT, LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
-from opendbc.car.mazda.radar_race import HOLD_SILENCE, OFF, RETURN_PAIR, AutoResume, Engagement, HoldSilence, RaceFrames
+from opendbc.car.mazda.radar_race import (FIRST_FRAME_MODES, LAUNCH_FIRST, OFF, RETURN_PAIR, SILENCING_MODES, AutoResume, Engagement,
+                                          HoldSilence, RaceFrames)
 from opendbc.car.mazda.radar_shadow import RadarShadow, crz_info_radar_stop
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.stop_interleave import StopInterleave
@@ -68,7 +69,9 @@ class CarController(CarControllerBase):
     # stop_interleave_variant: developer only, with the radar silenced, a second CRZ_INFO between openpilot's own while
     #   it holds a stop, as the radar's frames are in stock+OP (stop_interleave.py). 0 is off
     # race_test_mode: developer only, while the radar is kept stock: 1 openpilot's own engaged CRZ_INFO behind each
-    #   of the radar's frames, 2 that and the radar silenced for the holds openpilot makes (radar_race.py). 0 is off
+    #   of the radar's frames, 2 that and the radar silenced for the holds openpilot makes, 3 that with the launch on
+    #   the plan's first frame and a quicker release, 4 that with the launch before the radar's return
+    #   (radar_race.py). 0 is off
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
@@ -213,7 +216,12 @@ class CarController(CarControllerBase):
     # ended with the radar silenced for a hold: openpilot's own frames there are standby ones at once, whatever the
     # PCM's cruise does
     race_ended = race_mode != OFF and self.race_engagement.ended
-    self.hold_silence.update(race_mode == HOLD_SILENCE and race_on, CS.out.standstill, self.long_control.holding,
+    silencing = race_mode in SILENCING_MODES
+    first_frame = race_mode in FIRST_FRAME_MODES
+    self.long_control.launch_intent_count = self.hold_silence.launch_intent_count = 1 if first_frame else LAUNCH_INTENT_COUNT
+    self.hold_silence.launch_first = race_mode == LAUNCH_FIRST
+    self.radar.fast_release = first_frame
+    self.hold_silence.update(silencing and race_on, CS.out.standstill, self.long_control.holding,
                              stock is not None and crz_info_radar_stop(stock), self.radar.alive,
                              self.radar.state == RadarState.STOCK, self.race.settled, CC.actuators.accel, CS.out.gasPressed)
     hold = self.hold_silence
@@ -230,8 +238,10 @@ class CarController(CarControllerBase):
 
     engaged = CC.enabled and not race_ended and (self.radar.owned or racing or (hold.active and race_on))
     stopping = CC.actuators.longControlState == LongCtrlState.stopping
-    # the launch waits for the radar: until it is back the plan can't ask to go
-    plan = min(CC.actuators.accel, 0.) if hold.active else CC.actuators.accel
+    # the launch waits for the radar: until it is back the plan can't ask to go. Not in LAUNCH_FIRST, the radar
+    # returns once the car rolls
+    wait = hold.active and race_mode != LAUNCH_FIRST
+    plan = min(CC.actuators.accel, 0.) if wait else CC.actuators.accel
     cmd = self.long_control.update(engaged, CC.longActive, plan, stopping, CS.out.standstill,
                                    CS.out.gasPressed, CS.body_hold, CS.out.vEgo)
     self.accel = cmd.accel
@@ -287,7 +297,7 @@ class CarController(CarControllerBase):
         self.crz_info_counter = (counters[-1] + 1) % 16  # of openpilot's next own frame, should the radar go quiet
       if racing:
         self.accel = self.race.limit(cmd.accel)
-      resume = self.auto_resume.update(race_mode == HOLD_SILENCE and racing and self.race.settled and
+      resume = self.auto_resume.update(silencing and racing and self.race.settled and
                                        not CS.out.standstill, stock)
       self.resume_frames = self.resume_frames + 1 if resume else 0
       # the radar drives, with its own MRCC engaged and no pedal pressed

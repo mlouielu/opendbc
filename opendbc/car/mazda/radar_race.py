@@ -3,7 +3,7 @@
 stock+OP (radar_shadow.py) copies the radar's engaged frame and changes its command. That needs the radar's own MRCC
 engaged, and at a stop the radar didn't plan its frames keep the body from taking the hold (route 8f: a CRZ_INFO
 without STOPPING between openpilot's own, same counter, and HOLD_STATE flickers 2 and 5: what decides the hold reads
-every frame, the PCM only those whose counter differs from the last it took). Two tests of a way round that:
+every frame, the PCM only those whose counter differs from the last it took). Tests of a way round that:
 
 RACE (1)  Behind each radar frame goes openpilot's own frame, as it sends with the radar silenced (longcontrol.py:
   ACC_ACTIVE, its command, stop bits and unlatch pulse), with the counter one further. The radar's frame is then a
@@ -18,6 +18,21 @@ HOLD_SILENCE (2)  RACE, and at a stop openpilot holds that the radar didn't make
   follows once openpilot's frames run behind the restarted radar's. Moving, once the radar's standby frame says
   ACC_SET_ALLOWED, RES is pressed for the driver so the radar's MRCC joins (AutoResume). Not at a standstill: RES
   lets go of a stop hold itself (workshop manual, stop hold control).
+RADAR_FIRST (3)  HOLD_SILENCE with upstream's launch decision and less waiting. The stop is let go on the plan's
+  first frame asking to go, not after LAUNCH_INTENT_COUNT of them: upstream's long control leaves its stopping state
+  on the planner's first frame without shouldStop (long_control_state_trans, no count), and the chatter that count
+  was for is kept out at its source, the planner's flag (StopFlagHysteresis). The release's first session request
+  goes out 50 ms after the last tester present, not up to 0.5 s after (radar_takeover.py, fast_release). The order
+  stays: the radar back, then the launch.
+LAUNCH_FIRST (4)  RADAR_FIRST, but the launch doesn't wait for the radar. Still silent, openpilot lets the stop go as
+  openpilot-only mode does (the unlatch pulse, then its command), and the radar is released once the car rolls. A
+  launch called off before that is a hold again with the radar still silent.
+
+From the plan's first frame asking to go to the unlatch pulse, at a body-held stop (the simulated car of
+tests/test_radar_race.py, TestLaunchOrder, with the radar's restart as logged, below): HOLD_SILENCE 0.57 to 1.28 s
+(the count twice, 0.05 to 0.2 s each, for the release and again by long control once the radar is back, the session
+request up to 0.5 s, the restart 0.42 s), RADAR_FIRST 0.42 to 0.43 s, LAUNCH_FIRST within 0.01 s. The body then lets
+go 0.15 s after the pulse begins and the brake is off after about 0.47 s (stock, routes 60 to 62), whichever mode.
 
 Engagement: openpilot keeps its own engaged state for these frames. It begins with the PCM's cruise (the driver's SET
 or RES) and ends with the brake, CANCEL, the PCM's cruise, or the radar's ACC_ACTIVE falling: the radar ended its
@@ -50,13 +65,17 @@ behind the radar's frames.
 On the road (routes 97 to 9b): the PCM keeps its cruise through a silencing and the return, and the body takes the
 hold 3.35 to 4.1 s after the radar goes quiet. The restarted radar stays in standby without ACC_SET_ALLOWED while
 the PCM's cruise is on, so AutoResume hasn't pressed yet. Still untested: a launch by openpilot's pulse from a
-body-held stop, every launch so far began with the gas.
+body-held stop, every launch so far began with the gas. RADAR_FIRST and LAUNCH_FIRST haven't been on the road. In
+LAUNCH_FIRST the radar restarts with the car rolling and openpilot's command positive, where HOLD_SILENCE had it
+parked and held: the PCM then takes the frame pairs at twice the rate with a command to go in them.
 """
 from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_ACCEL, RELEASE_EARLY_FRAMES, RELEASE_FAST_ACCEL,
                                            RELEASE_FAST_WEIGHT)
 from opendbc.car.mazda.radar_shadow import BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, crz_info_accel
 
-OFF, RACE, HOLD_SILENCE = 0, 1, 2
+OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST = range(5)
+SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST)
+FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST)  # the stop is let go on the plan's first frame asking to go
 
 STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0
 POWER_ON_FRAMES = 13       # the radar's status 0x03 frames after a restart, counter 0
@@ -160,10 +179,12 @@ class RaceFrames:
 
 
 class HoldSilence:
-  """HOLD_SILENCE's stop: when the radar is silenced for a hold, and when it is given back for the launch"""
+  """The stop of the silencing modes: when the radar is silenced for a hold, and when it is given back"""
   IDLE, SILENCE, RETURN = range(3)
 
   def __init__(self):
+    self.launch_intent_count = LAUNCH_INTENT_COUNT  # 1 in FIRST_FRAME_MODES
+    self.launch_first = False  # LAUNCH_FIRST: given back once the car rolls, the launch is openpilot's before that
     self.state = self.IDLE
     self.held_frames = 0     # openpilot holding at a standstill, in a row
     self.stopped_frames = 0  # of this standstill
@@ -211,7 +232,8 @@ class HoldSilence:
         self.intent += RELEASE_FAST_WEIGHT if plan > RELEASE_FAST_ACCEL else 1
       else:
         self.intent = 0
-      if gas_pressed or not standstill or self.intent >= LAUNCH_INTENT_COUNT:
+      launch = not self.launch_first and (gas_pressed or self.intent >= self.launch_intent_count)
+      if launch or not standstill:
         self.state = self.RETURN
     # given back once the release is through, not while a radar just asked to go quiet still talks (route 98: the
     # cruise dropped for 0.55 s). A launch called off is a hold again, behind the radar's frames while it starts up
@@ -220,7 +242,8 @@ class HoldSilence:
 
 
 class AutoResume:
-  """HOLD_SILENCE: RES for the driver once the restarted radar takes it, so its MRCC joins the cruise still engaged"""
+  """The silencing modes: RES for the driver once the restarted radar takes it, so its MRCC joins the cruise still
+  engaged"""
   def __init__(self):
     self.reset()
 

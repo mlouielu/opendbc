@@ -2,10 +2,11 @@ import unittest
 
 from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
-from opendbc.car.mazda.radar_race import (HOLD_SILENCE, POWER_ON_FRAMES, RACE, RADAR_UP_FRAMES, RESUME_MAX_PRESSES,
-                                          RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES, AutoResume, Engagement,
-                                          HoldSilence, RaceFrames)
-from opendbc.car.mazda.radar_takeover import UDS_DEFAULT_SESSION, UDS_PROGRAMMING_SESSION
+from opendbc.car.mazda.longcontrol import PULSE_FRAMES
+from opendbc.car.mazda.radar_race import (HOLD_SILENCE, LAUNCH_FIRST, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
+                                          RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES,
+                                          SILENCING_MODES, AutoResume, Engagement, HoldSilence, RaceFrames)
+from opendbc.car.mazda.radar_takeover import UDS_DEFAULT_SESSION, UDS_MIN_GAP_FRAMES, UDS_PROGRAMMING_SESSION
 from opendbc.car.mazda.tests.test_mazda_long import MazdaCar, accel_raw
 
 PACKER = CANPacker("mazda_2017")
@@ -191,6 +192,33 @@ class TestHoldSilence(unittest.TestCase):
       h = self.silenced()
       self.hold(h, 1, radar_alive=False, **kw)
       self.assertTrue(h.returning, kw)
+
+  def test_a_count_of_one_gives_it_back_on_the_first_frame(self):
+    h = self.silenced()
+    h.launch_intent_count = 1
+    self.hold(h, 200, radar_alive=False)
+    self.hold(h, 1, radar_alive=False, plan=0.)
+    self.assertTrue(h.want_silence)
+    self.hold(h, 1, radar_alive=False, plan=0.01)
+    self.assertTrue(h.returning)
+
+  def test_the_first_second_still_needs_a_firm_plan(self):
+    h = self.silenced()
+    h.launch_intent_count = 1
+    self.hold(h, 60, radar_alive=False, plan=0.2)  # as the car settles the plan creeps positive
+    self.assertTrue(h.want_silence)
+    self.hold(h, 1, radar_alive=False, plan=0.26)
+    self.assertTrue(h.returning)
+
+  def test_launch_first_gives_it_back_only_once_the_car_rolls(self):
+    h = self.silenced()
+    h.launch_intent_count, h.launch_first = 1, True
+    self.hold(h, 200, radar_alive=False)
+    self.hold(h, 100, radar_alive=False, plan=0.5)
+    self.hold(h, 100, radar_alive=False, plan=0.5, gas_pressed=True)
+    self.assertTrue(h.want_silence)
+    self.hold(h, 1, radar_alive=False, plan=0.5, standstill=False)
+    self.assertTrue(h.returning)
 
   def test_disengaging_ends_it(self):
     h = self.silenced()
@@ -537,6 +565,98 @@ class TestHoldSilenceOnTheCar(unittest.TestCase):
     self.assertEqual([], car.took_radars(since=start))
 
 
+class TestLaunchOrder(unittest.TestCase):
+  """From the plan's first frame asking to go, at a stop the body holds with the radar silenced: who does what, in
+  which order and how long after, for each silencing mode. The body lets go 0.15 s after the pulse begins and the car
+  rolls 0.47 s after it (routes 60 to 62)"""
+  BODY_LETS_GO, ROLLS = 15, 47
+
+  def launch(self, mode, phase, accel):
+    """phase: of the tester present's period the go falls in"""
+    car = RaceCar(mode).radar_long_up()
+    car.speed_kph = 0.
+    car.step(400 + phase, accel=-0.5, stopping=True)
+    car.body_hold = True
+    car.step(100, accel=-0.5, stopping=True)
+    self.assertTrue(car.radar.owned)
+    self.assertFalse(car.sent(0x21b, bus=0)[-1][2][5] & 0x04)  # the body holds: no stop bits
+    go = car.frame
+    pulse = None
+    for _ in range(400):
+      car.step(1, accel=accel)
+      if pulse is None and any(dat[6] & 0x40 for _, _, dat, _ in car.sent(0x21b, bus=0, since=car.frame - 1)):
+        pulse = car.frame - 1
+      if pulse is not None and car.frame - pulse == self.BODY_LETS_GO:
+        car.body_hold = False
+      if pulse is not None and car.frame - pulse == self.ROLLS:
+        car.speed_kph = 3.
+    self.assertIsNotNone(pulse)
+    default = [f - go for f, _, _, _ in car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=go)]
+    talk = [f - go for f, e in car.events if e == "talk" and f >= go]
+    pulses = {f for f, _, dat, _ in car.sent(0x21b, bus=0, since=go) if dat[6] & 0x40}
+    # whichever the mode: one pulse, one session request, the cruise never drops and the PCM takes none of the
+    # restarted radar's frames
+    self.assertEqual(PULSE_FRAMES // 2, len(pulses))
+    self.assertEqual(1, len(default))
+    self.assertEqual(1, len(talk))
+    self.assertTrue(all(car.enabled[go:]))
+    self.assertEqual([], car.took_radars(since=go))
+    self.assertFalse(car.CI.CC.hold_silence.active)
+    self.assertEqual([], [dat for _, _, dat, _ in car.sent(0x21b, bus=0, since=go) if dat[6] & 0x40 and dat[5] & 0x04])
+    return default[0], talk[0], pulse - go
+
+  def launches(self, mode):
+    return [self.launch(mode, phase, accel) for accel in (0.2, 0.5) for phase in (0, 14, 28, 42)]
+
+  def test_hold_silence_counts_waits_out_the_period_and_counts_again(self):
+    for default, talk, pulse in self.launches(HOLD_SILENCE):
+      self.assertLess(default, talk)
+      self.assertLess(talk + 2 * POWER_ON_FRAMES, pulse)
+      self.assertGreaterEqual(pulse, 57)   # 0.57 s at best: a firm plan, the request due as the count ends
+      self.assertLessEqual(pulse, 128)  # 0.2 s + 0.5 s + the restart + 0.2 s
+
+  def test_radar_first_asks_at_once_and_launches_once_the_radar_is_back(self):
+    for default, talk, pulse in self.launches(RADAR_FIRST):
+      self.assertLessEqual(default, UDS_MIN_GAP_FRAMES)
+      self.assertLess(talk + 2 * POWER_ON_FRAMES, pulse)
+      self.assertLessEqual(pulse, 43)
+
+  def test_launch_first_launches_at_once_and_asks_once_the_car_rolls(self):
+    for default, talk, pulse in self.launches(LAUNCH_FIRST):
+      self.assertLessEqual(pulse, 1)
+      self.assertGreaterEqual(default, pulse + self.ROLLS)
+      self.assertLessEqual(default, pulse + self.ROLLS + UDS_MIN_GAP_FRAMES)
+      self.assertLess(default, talk)
+
+  def test_launch_first_called_off_is_a_hold_again_with_the_radar_still_silent(self):
+    car = RaceCar(LAUNCH_FIRST).radar_long_up()
+    car.speed_kph = 0.
+    car.step(500, accel=-0.5, stopping=True)
+    start = car.frame
+    car.step(10, accel=0.3)
+    self.assertFalse(car.sent(0x21b, bus=0)[-1][2][5] & 0x04)
+    car.step(100, accel=-0.5, stopping=True)
+    self.assertTrue(car.sent(0x21b, bus=0)[-1][2][5] & 0x04)
+    self.assertEqual([], car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=start))
+    self.assertFalse(car.radar_talking)
+    self.assertTrue(all(car.enabled[start:]))
+
+  def test_launch_first_under_the_gas(self):
+    car = RaceCar(LAUNCH_FIRST).radar_long_up()
+    car.speed_kph = 0.
+    car.step(500, accel=-0.5, stopping=True)
+    start = car.frame
+    car.gas = True
+    car.step(30, accel=-0.5, stopping=True)
+    self.assertEqual([], car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=start))
+    car.speed_kph = 5.
+    car.step(100, accel=0.5)
+    self.assertEqual(1, len(car.sent(0x764, dat=UDS_DEFAULT_SESSION, since=start)))
+    self.assertTrue(car.radar_talking)
+    self.assertEqual([], [dat for _, _, dat, _ in car.sent(0x21b, bus=0, since=start) if dat[6] & 0x40])
+    self.assertEqual([], car.took_radars(since=start))
+
+
 class TestWayOut(unittest.TestCase):
   """Every state that has openpilot's ACC_ACTIVE at the PCM is left by the brake, CANCEL and openpilot disengaging,
   with a PCM that would never end its cruise by itself"""
@@ -562,15 +682,15 @@ class TestWayOut(unittest.TestCase):
 
   def returned(self, mode):
     car = self.silenced(mode)
-    car.step(300, accel=0.5)
+    car.step(100, accel=0.5)
+    car.speed_kph = 20.  # LAUNCH_FIRST gives the radar back once the car rolls
+    car.step(200, accel=0.5)
     self.assertTrue(car.radar_talking)
-    car.speed_kph = 20.
-    car.step(20, accel=0.5)
     return car
 
   def test_every_state_and_every_way(self):
-    states = [(self.racing, RACE), (self.racing_a_standby_radar, RACE), (self.racing, HOLD_SILENCE),
-              (self.silenced, HOLD_SILENCE), (self.returned, HOLD_SILENCE)]
+    states = [(self.racing, RACE), (self.racing_a_standby_radar, RACE)]
+    states += [(state, mode) for mode in SILENCING_MODES for state in (self.racing, self.silenced, self.returned)]
     for state, mode in states:
       for way in ("brake", "cancel", "disengage"):
         with self.subTest(state=state.__name__, mode=mode, way=way):

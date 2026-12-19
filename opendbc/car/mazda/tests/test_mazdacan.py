@@ -81,7 +81,8 @@ class TestRadarFrames(unittest.TestCase):
 
   def test_crz_ctrl_relays(self):
     sigs = self.packer.dbc.name_to_msg["CRZ_CTRL"].sigs
-    cam = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 1, "NO_ERR_BIT": 0}
+    cam = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 1, "NO_ERR_BIT": 0, "LAS_FAULT": 0,
+           "CAMERA_BLINDED": 0}
     dat = self.crz_ctrl(cam=cam, warning=True)
     self.assertEqual(0x20, dat[1] & 0x20)  # bit 13
     self.assertEqual(1, sigs["HANDS_OFF_STEERING"].get_raw_value(dat))
@@ -92,14 +93,20 @@ class TestRadarFrames(unittest.TestCase):
     # lanes 0, HBC orange; driving: LAS 1, lanes 2; the cluster's lane display values 3 and 4)
     for las, lanes, hbc in ((2, 1, 0), (3, 0, 3), (1, 2, 1), (1, 3, 1), (1, 4, 0), (0, 0, 0)):
       cam = {"LINE_VISIBLE": las & 1, "LINE_NOT_VISIBLE": las >> 1, "LANE_STATUS": lanes, "BIT2": hbc & 1,
-             "NO_ERR_BIT": hbc >> 1}
+             "NO_ERR_BIT": hbc >> 1, "LAS_FAULT": 0, "CAMERA_BLINDED": 0}
       raw = int.from_bytes(self.crz_ctrl(armed=True, cam=cam), "little")
       self.assertEqual((las, lanes, hbc), (raw & 3, (raw >> 8) & 7, (raw >> 13) & 3), (las, lanes, hbc))
 
+  def test_crz_ctrl_relays_no_fault_before_the_camera_msg(self):
+    raw = int.from_bytes(self.crz_ctrl(armed=True, cam=None), "little")
+    self.assertEqual(0, raw & ((1 << 40) | (1 << 42)))
+
   def test_crz_ctrl_relay_is_bit_exact_with_the_camera_frame(self):
     p = CANParser("mazda_2017", [("CAM_LANEINFO", float('nan'))], 2)
-    mask = 0b11 | (0b111 << 8) | (0b11 << 13)
-    for cam_hex in ("4201000000001060", "030000000005F060", "4122000000001060", "4064000000001060"):
+    # and the camera's faults: CCS frames with LAS_FAULT (b40), CAMERA_BLINDED (b42, with bits 52-55, not relayed), both
+    mask = 0b11 | (0b111 << 8) | (0b11 << 13) | (1 << 40) | (1 << 42)
+    for cam_hex in ("4201000000001060", "030000000005F060", "4122000000001060", "4064000000001060", "4300000000011040",
+                    "036000000004F060"):
       p.update([(0, [(0x440, bytes.fromhex(cam_hex), 2)])])
       raw = int.from_bytes(self.crz_ctrl(armed=True, cam=p.vl["CAM_LANEINFO"]), "little")
       self.assertEqual(int.from_bytes(bytes.fromhex(cam_hex), "little") & mask, raw & mask, cam_hex)

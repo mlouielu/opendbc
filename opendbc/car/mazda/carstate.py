@@ -174,7 +174,7 @@ class CarState(CarStateBase):
     uds = cp.vl_all["RADAR_UDS_RESPONSE"]
     replies = [UdsReply(*map(int, r)) for r in zip(uds["PCI"], uds["SID"], uds["SUB"], uds["NRC"], strict=True)]
     laneinfo = cp_cam.vl_all["CAM_LANEINFO"]
-    camera = [tuple(map(bool, s)) for s in zip(laneinfo["NO_ERR_BIT"], laneinfo["ERR_BIT"], laneinfo["BIT2"], strict=True)]
+    camera = [tuple(map(bool, s)) for s in zip(laneinfo["NO_ERR_BIT"], laneinfo["LAS_FAULT"], laneinfo["BIT2"], strict=True)]
 
     # the radar's own CRZ_INFO this frame (openpilot's echoes come back on another source), whole, for the probe
     info = cp.vl_all["CRZ_INFO"]

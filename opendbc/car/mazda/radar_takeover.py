@@ -82,7 +82,7 @@ class MainSwitch:
 
 class CameraSettle:
   """The camera is settled once its own CAM_LANEINFO (bus 2) has been fresh and shown neither its boot marker
-  (NO_ERR_BIT, set while booting) nor a latched fault (ERR_BIT) for CAMERA_SETTLE_FRAMES. BIT2 is the
+  (NO_ERR_BIT, set while booting) nor a latched fault (LAS_FAULT) for CAMERA_SETTLE_FRAMES. BIT2 is the
   auto high beam request, not a health bit"""
   def __init__(self):
     self.frames_since_msg = CAMERA_FRESH_FRAMES  # stale until a msg is received
@@ -99,7 +99,7 @@ class CameraSettle:
     return self.settled_frames >= CAMERA_SETTLE_FRAMES
 
   def update(self, samples: list[tuple[bool, bool, bool]]) -> None:
-    """samples: (NO_ERR_BIT, ERR_BIT, BIT2) of each CAM_LANEINFO received from the camera this frame"""
+    """samples: (NO_ERR_BIT, LAS_FAULT, BIT2) of each CAM_LANEINFO received from the camera this frame"""
     self.frames_since_msg = 0 if samples else min(self.frames_since_msg + 1, CAMERA_FRESH_FRAMES)
     if samples:
       self.last_ok = not any(booting or fault for booting, fault, _ in samples)

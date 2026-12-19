@@ -200,7 +200,7 @@ BO_ 1088 CAM_LANEINFO: 8 XXX
  SG_ S1_HBEAM : 54|1@0+ (1,0) [0|31] "" XXX
  SG_ S1 : 52|1@0+ (1,0) [0|1] "" XXX
  SG_ HANDS_WARN_3_BITS : 51|3@0+ (1,0) [0|7] "" XXX
- SG_ ERR_BIT : 40|1@0+ (1,0) [0|1] "" XXX
+ SG_ LAS_FAULT : 40|1@0+ (1,0) [0|1] "" XXX
  SG_ NO_ERR_BIT : 14|1@0+ (1,0) [0|1] "" XXX
  SG_ BIT2 : 13|1@0+ (1,0) [0|15] "" XXX
  SG_ LANE_STATUS : 10|3@0+ (1,0) [0|4] "" XXX
@@ -213,7 +213,7 @@ BO_ 1088 CAM_LANEINFO: 8 XXX
  SG_ TJA_TRANSITION : 27|2@0+ (1,0) [0|63] "" XXX
  SG_ BITS_4_5 : 5|2@0+ (1,0) [0|3] "" XXX
  SG_ BIT25 : 25|1@0+ (1,0) [0|1] "" XXX
- SG_ NO_VALID_DATA : 42|1@0+ (1,0) [0|1] "" XXX
+ SG_ CAMERA_BLINDED : 42|1@0+ (1,0) [0|1] "" XXX
  SG_ BIT53 : 53|1@0+ (1,0) [0|1] "" XXX
  SG_ BIT55 : 55|1@0+ (1,0) [0|1] "" XXX
  SG_ BIT61 : 61|1@0+ (1,0) [0|1] "" XXX
@@ -565,6 +565,8 @@ BO_ 535 CURVE_CTRS: 8 XXX
  SG_ NEW_SIGNAL_4 : 9|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 540 CRZ_CTRL: 8 XXX
+ SG_ LAS_FAULT : 40|1@0+ (1,0) [0|1] "" XXX
+ SG_ CAMERA_BLINDED : 42|1@0+ (1,0) [0|1] "" XXX
  SG_ LANE_STATUS : 10|3@0+ (1,0) [0|4] "" XXX
  SG_ NEW_SIGNAL_9 : 31|1@0+ (1,0) [0|255] "" XXX
  SG_ ACC_GAS_MAYBE2 : 29|1@0+ (1,0) [0|1] "" XXX
@@ -803,8 +805,8 @@ CM_ SG_ 1088 LANE_STATUS "The lane lines of the LAS/LDWS display: hollow is stan
 CM_ SG_ 1088 TJA "2: crz not active,  3: TJA not allowed,  4: TJA allowed";
 CM_ SG_ 1088 TJA_TRANSITION "3: if TJA signal is 3, otherwise set to 0";
 CM_ SG_ 540 NO_ERR_BIT "The radar relays CAM_LANEINFO NO_ERR_BIT (camera not ready): with NEW_SIGNAL_3 (CAM_LANEINFO BIT2) the cluster lights the HBC lamp orange";
-CM_ SG_ 1088 NO_VALID_DATA "The camera blinded (fog, frost, a blocked windshield): set with bits 52-55 (S1, BIT53, S1_HBEAM, BIT55) all 1 and LAS cancelled";
-CM_ SG_ 1088 ERR_BIT "LAS fault: the camera cancelled LAS, set with LAS cancelled and CAM_LKAS ERR_BIT_1";
+CM_ SG_ 1088 CAMERA_BLINDED "The camera blinded (fog, frost, a blocked windshield): set with bits 52-55 (S1, BIT53, S1_HBEAM, BIT55) all 1 and LAS cancelled. The radar relays it to CRZ_CTRL CAMERA_BLINDED";
+CM_ SG_ 1088 LAS_FAULT "LAS fault: the camera cancelled LAS, set with LAS cancelled and CAM_LKAS ERR_BIT_1. The radar relays it to CRZ_CTRL LAS_FAULT";
 CM_ SG_ 1045 ABS_MALFUNCTION "off: 0, solid: 1, slow blink: 2, fast blink: 3";
 CM_ SG_ 120 VEHICLE_ACC_X "Vehicle acceleration of X-axis wrt. NED frame.";
 CM_ SG_ 120 VEHICLE_ACC_Y "Vehicle acceleration of Y-axis wrt. NED frame.";
@@ -839,6 +841,8 @@ CM_ SG_ 542 BRAKE_ACTIVE "The DSC is braking for the cruise request";
 CM_ BO_ 1900 "Radar diagnostic responses (requests go to 0x764). Single frame replies only";
 VAL_ 552 GEAR 1 "P" 2 "R" 3 "N" 4 "D" ;
 VAL_ 121 HOLD_STATE 1 "INIT" 2 "IDLE" 3 "HOLDING" 5 "RELEASING" ;
+CM_ SG_ 540 LAS_FAULT "The camera CAM_LANEINFO LAS_FAULT, relayed by the radar: the cluster shows FSC malfunction (route 8f)";
+CM_ SG_ 540 CAMERA_BLINDED "The camera CAM_LANEINFO CAMERA_BLINDED, relayed by the radar (not bits 52-55): the cluster shows the SBS/SCBS malfunction with the HBC warning (routes 8a, 8f)";
 CM_ SG_ 540 LANE_STATUS "The camera CAM_LANEINFO LANE_STATUS, relayed by the radar: the cluster shows this one, not the camera msg (route 8a)";
 VAL_ 540 LANE_STATUS 0 "LKAS disabled" 1 "standby" 2 "both lines" 3 "left line" 4 "right line" ;
 VAL_ 1088 LANE_STATUS 0 "LKAS disabled" 1 "standby" 2 "both lines" 3 "left line" 4 "right line" ;

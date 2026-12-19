@@ -66,8 +66,8 @@ def create_steering_control(packer, CP, frame, apply_torque, lkas, ldw_vibration
 
 
 def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool):
-  # the camera's msg as it sent it, which the panda keeps from the car: the cluster reads its LAS fault (ERR_BIT),
-  # blinded state (NO_VALID_DATA and bits 52-55), lane departure warning (LDW_WARN_LL / LDW_WARN_RL with the LDWS
+  # the camera's msg as it sent it, which the panda keeps from the car: the cluster reads its LAS fault (LAS_FAULT),
+  # blinded state (CAMERA_BLINDED and bits 52-55), lane departure warning (LDW_WARN_LL / LDW_WARN_RL with the LDWS
   # buzzer, HANDS_ON_STEER_WARN) and the bits not yet understood too. openpilot only adds its steer required ones
   values = dict(cam_msg)
   if steer_required:
@@ -171,16 +171,21 @@ def create_crz_ctrl(packer, bus: int, engaged: bool, armed: bool, body_holding: 
   """CRZ_CTRL in place of the radar. lead_distance: the cluster's gap to the lead, 0 none, 1 farthest ... 5 nearest.
   cam_laneinfo: the camera's CAM_LANEINFO, None before one came"""
   # the radar relays the camera's LAS state (bits 1-0), lane status (bits 10-8) and HBC lamp (bits 14-13) to the
-  # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Without
-  # the camera's msg, its usual standby: LAS 2, lanes 1
+  # cluster, which shows them from here and not from CAM_LANEINFO (route 8a): these bits and no others (fleet). Its
+  # camera faults too, the same bits (route 8f): LAS_FAULT (40) for 'FSC malfunction' and CAMERA_BLINDED (42) for the
+  # SBS/SCBS malfunction with the HBC warning, which the cluster shows only from here. Without the camera's msg, its
+  # usual standby: LAS 2, lanes 1, no fault
   if cam_laneinfo is None:
-    cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 0, "NO_ERR_BIT": 0}
+    cam_laneinfo = {"LINE_VISIBLE": 0, "LINE_NOT_VISIBLE": 1, "LANE_STATUS": 1, "BIT2": 0, "NO_ERR_BIT": 0,
+                    "LAS_FAULT": 0, "CAMERA_BLINDED": 0}
   values = {
     "MSG_1": cam_laneinfo["LINE_VISIBLE"],
     "MSG_1_INV": cam_laneinfo["LINE_NOT_VISIBLE"],
     "LANE_STATUS": cam_laneinfo["LANE_STATUS"],
     "NEW_SIGNAL_3": cam_laneinfo["BIT2"],
     "NO_ERR_BIT": cam_laneinfo["NO_ERR_BIT"],
+    "LAS_FAULT": cam_laneinfo["LAS_FAULT"],
+    "CAMERA_BLINDED": cam_laneinfo["CAMERA_BLINDED"],
     "NEW_SIGNAL_8": 1,
     "CRZ_ACTIVE": engaged,
     "CRZ_AVAILABLE": engaged or armed,

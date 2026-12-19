@@ -161,6 +161,10 @@ class RadarTakeover:
 
     self.camera = CameraSettle()
 
+    # developer only, set by the car controller (radar_race.py, HOLD_SILENCE): the radar may be silenced, parked,
+    # with cruise engaged, and the car state keeps that cruise as openpilot's while the radar goes and returns
+    self.allow_engaged = False
+
   @property
   def release_confirmed(self) -> bool:
     return self.release_result == ReleaseResult.CONFIRMED
@@ -243,6 +247,8 @@ class RadarTakeover:
   def _attempt_conditions(self, max_speed_kph: float) -> bool:
     # what must keep holding while a request is in flight
     parked = self.obs.standstill
+    if self.allow_engaged:
+      return self.camera.settled and self.bus_healthy and parked
     return self.camera.settled and self.bus_healthy and not self.stock_cruise_engaged and (parked or self._moving_allowed(max_speed_kph))
 
   def _enter(self, state: RadarState) -> None:
@@ -296,7 +302,7 @@ class RadarTakeover:
             self.release_result = ReleaseResult.CONFIRMED
         else:
           self._enter(RadarState.RESTORING)
-      elif not self.given_up and self.camera.settled and self.bus_healthy and not self.stock_cruise_engaged:
+      elif not self.given_up and self.camera.settled and self.bus_healthy and (self.allow_engaged or not self.stock_cruise_engaged):
         if self.gone:
           # quiet for long on a healthy bus, e.g. still in its session from a previous process: adopt it at any speed
           self._enter(RadarState.OWNED)

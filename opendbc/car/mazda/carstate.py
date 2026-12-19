@@ -202,7 +202,12 @@ class CarState(CarStateBase):
       self.engagement_blocked = False
 
     ret.cruiseState.available = self.main_on
-    if owned:
+    if self.radar.allow_engaged:
+      # developer only (radar_race.py, HOLD_SILENCE): the cruise engaged is kept while the radar is silenced for a
+      # hold and given back for the launch. Still never with two masters
+      self.engagement_blocked = False
+      ret.cruiseState.enabled = stock_cruise_engaged and not self.radar.acc_faulted
+    elif owned:
       ret.cruiseState.enabled = stock_cruise_engaged and not self.engagement_blocked
     else:
       # the radar's own MRCC controls speed and openpilot only steers, as without openpilot longitudinal. Not while

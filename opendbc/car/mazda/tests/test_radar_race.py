@@ -871,6 +871,20 @@ class TestOwnCruise(unittest.TestCase):
     self.assertEqual([], car.took_radars(since=frames[0] + 1))
     self.assertTrue(car.sent(0x21c, bus=0, since=start + 10))
 
+  def test_a_starting_radar_that_ends_its_cruise_doesnt_end_openpilots(self):
+    # route a4: engaged for a frame behind the PCM, then standby again
+    for up, kept in ((100, True), (RADAR_UP_FRAMES, False)):
+      with self.subTest(radar_up=up):
+        car = RaceCar(OWN_CRUISE)
+        car.speed_kph = 60.
+        car.step(300, accel=0.5)
+        car.CI.CC.hold_silence.radar_up = up
+        car.sticky_pcm = True
+        car.radar_engaged = False
+        car.step(100, accel=0.5)
+        self.assertEqual(kept, car.acc_active)
+        self.assertEqual(kept, bool(car.sent(0x21b, bus=0, since=car.frame - 4)))
+
   def test_none_while_a_cruise_openpilot_left_goes_on(self):
     car = RaceCar(OWN_CRUISE)
     car.speed_kph = 60.

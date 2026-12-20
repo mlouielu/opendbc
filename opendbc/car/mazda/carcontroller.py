@@ -219,8 +219,9 @@ class CarController(CarControllerBase):
     # stock. They end with the brake, CANCEL or the radar's own cruise, until the next SET or RES, and none goes out
     # while the stock system brakes for a collision
     race_mode = self.race_test_mode if self.radar_release_requested and not self.radar_probe_enabled else OFF
+    radar_starting = race_mode in OWN_CRUISE_MODES and self.hold_silence.radar_up < RADAR_UP_FRAMES  # as of the last frame
     race_on = self.race_engagement.update(race_mode != OFF, CS.out.cruiseState.enabled, CC.enabled, CS.out.brakePressed,
-                                          CS.cancel_button, stock, self.radar.alive) and not CS.stock_aeb
+                                          CS.cancel_button, stock, self.radar.alive, radar_starting) and not CS.stock_aeb
     # ended with the radar silenced for a hold: openpilot's own frames there are standby ones at once, whatever the
     # PCM's cruise does
     race_ended = race_mode != OFF and self.race_engagement.ended

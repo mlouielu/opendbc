@@ -35,12 +35,12 @@
 
 // openpilot longitudinal, developer only (car/mazda/radar_race.py, REJOIN): the one case where openpilot engages the
 // cruise itself. A cruise that was openpilot's and ended with neither the brake nor CANCEL may be engaged again by
-// openpilot's RES within this many PEDALS msgs (0.5 s), so the restarted radar's MRCC joins it. The PCM still decides
-// whether it takes that RES, as it does the driver's. Not again for MAZDA_REJOIN_LOCKOUT msgs (10 s) from one window's
+// openpilot's RES within this many PEDALS msgs (1.2 s, they come at 100 Hz), so the restarted radar's MRCC joins it.
+// The PCM still decides whether it takes that RES, as it does the driver's. Not again for MAZDA_REJOIN_LOCKOUT msgs (10 s) from one window's
 // start to the next, so a cruise the PCM keeps ending isn't kept alive.
 // HEURISTIC: both counts are chosen, not derived
-#define MAZDA_REJOIN_WINDOW  25U
-#define MAZDA_REJOIN_LOCKOUT 500U
+#define MAZDA_REJOIN_WINDOW  120U
+#define MAZDA_REJOIN_LOCKOUT 1000U
 
 static uint8_t mazda_get_counter(const CANPacket_t *msg) {
   uint8_t cnt = 0U;

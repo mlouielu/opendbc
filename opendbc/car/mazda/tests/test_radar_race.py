@@ -1030,7 +1030,7 @@ class TestRejoin(unittest.TestCase):
     self.assertFalse(any(standby for _, _, standby in out))
 
   def test_res_and_the_own_standby_frame_for_a_radar_that_doesnt(self):
-    out = self.run_it(Rejoin(), 80, pcm_off_at=3)
+    out = self.run_it(Rejoin(), REJOIN_PRESS_FRAMES + 40, pcm_off_at=3)
     first = 3 + REJOIN_WAIT_FRAMES + 1
     last = 3 + REJOIN_PRESS_FRAMES + 1
     self.assertEqual(list(range(first, last)), [i for i, (press, _, _) in enumerate(out) if press])

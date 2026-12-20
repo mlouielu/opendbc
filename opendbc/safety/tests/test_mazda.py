@@ -253,11 +253,11 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
 
   def test_rejoin_window_after_a_cruise_that_ended_by_itself(self):
     self._engage()
-    for _ in range(600):  # past the lockout a reset leaves none of anyway
+    for _ in range(1200):  # past the lockout a reset leaves none of anyway
       self._rx(self._pedals_msg(acc_active=True))
     self._rx(self._pedals_msg(acc_active=False))
     self.assertFalse(self.safety.get_controls_allowed())
-    self.assertEqual(25, self._rejoin_window())
+    self.assertEqual(120, self._rejoin_window())
     self.assertTrue(self._res_tx())
     self.assertFalse(self._tx(self._buttons_msg(SET_P=1)))
     self.assertFalse(self._tx(self._buttons_msg(RES=1, SET_M=1)))
@@ -271,7 +271,7 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
     for _ in range(10):  # the driver's press is long past
       self._rx(self._buttons_msg())
     self._rx(self._pedals_msg(acc_active=False))
-    for left in range(24, -1, -1):
+    for left in range(119, -1, -1):
       self._rx(self._pedals_msg(acc_active=False))
       self.assertEqual(left, self._rejoin_window())
       self.assertEqual(left > 0, self._res_tx())
@@ -321,15 +321,15 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
     self._rx(self._pedals_msg(acc_active=False))
     self._rx(self._pedals_msg(acc_active=True))  # rejoined, 1 msg into the lockout
     self.assertTrue(self.safety.get_controls_allowed())
-    for _ in range(497):
+    for _ in range(997):
       self._rx(self._pedals_msg(acc_active=True))
-    self._rx(self._pedals_msg(acc_active=False))  # the 499th msg after the window opened
+    self._rx(self._pedals_msg(acc_active=False))  # the 999th msg after the window opened
     self.assertEqual(0, self._rejoin_window())
     self.assertFalse(self._res_tx())
     self._engage()
     self._rx(self._pedals_msg(acc_active=True))
     self._rx(self._pedals_msg(acc_active=False))
-    self.assertEqual(25, self._rejoin_window())
+    self.assertEqual(120, self._rejoin_window())
 
   def test_cancel_with_enable_button(self):
     # a frame with both CAN_OFF and SET still cancels

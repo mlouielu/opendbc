@@ -71,7 +71,7 @@ REJOIN (8)  OWN_CRUISE, and the restarted radar's MRCC is made to join. It joins
   - the car state keeps the cruise engaged meanwhile (radar_takeover.py, bridge_cruise), so openpilot doesn't
     disengage. Past REJOIN_PRESS_FRAMES without the PCM's cruise it does, as for any cruise that ended
   The panda lets openpilot's RES through and engages again only in its rejoin window (safety/modes/mazda.h,
-  MAZDA_REJOIN_WINDOW, 0.5 s from the cruise's end), and exits controls for that gap: no steering torque in it.
+  MAZDA_REJOIN_WINDOW, 1.2 s from the cruise's end), and exits controls for that gap: no steering torque in it.
   UNTESTED, all of it: how many standby frames the PCM takes before its cruise ends, and how the gap feels
 STANDBY_HOLD (9)  The stop without a silence: the radar's MRCC is off for it, and on again after.
     radar      engaged ... | off ........................................ | engaged
@@ -179,7 +179,10 @@ SPLIT_PRESS_FRAMES = 40    # 0.4 s from the cruise's end for the PCM's cruise to
 WINDOW_GAP_FRAMES = 1100   # 11 s between two of the panda's rejoin windows, its lockout is 10 s
 REJOIN_DROP_FRAMES = 30   # control frames (0.3 s) for the PCM's cruise to end once openpilot's frames stop, or the race goes on
 REJOIN_WAIT_FRAMES = 10   # 0.1 s from the cruise's end for the radar's ACC_SET_ALLOWED, then RES whatever it says
-REJOIN_PRESS_FRAMES = 40  # 0.4 s from the cruise's end for the PCM to take the RES: inside the panda's window of 0.5 s
+# 1.0 s of RES from the cruise's end for the PCM to take it, inside the panda's window of 1.2 s. With 0.4 s, and the
+# panda's window 0.25 s for a miscounted PEDALS rate, 4 RES frames in 0.15 s went out and the PCM took none (route aa
+# seg 2 +29.86), the driver's RES 4.2 s later it took. Upstream presses for as long as it wants to go
+REJOIN_PRESS_FRAMES = 100
 # HEURISTIC: REJOIN_MIN_SPEED is under the creep openpilot launches at in these modes (2.5 m/s, openpilot
 # accel_boost.py TEST_CREEP_SPEED), above EARLY_RETURN_SPEED. It was 3.0: on route a8 the car was under that for the
 # whole of one return of three

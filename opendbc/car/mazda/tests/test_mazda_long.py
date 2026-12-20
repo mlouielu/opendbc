@@ -69,6 +69,8 @@ class MazdaCar:
       if self.radar_talking:
         msgs.append(mazdacan.create_crz_info(p, 0, f // 2, self.acc_active, self.main_on, self.brake, self.radar_accel, False, False))
         msgs.append(p.make_can_msg("CRZ_CTRL", 0, {"CRZ_ACTIVE": self.acc_active, "CRZ_AVAILABLE": self.main_on}))
+      # the camera's, every 20 ms, bytes 6-7 alternating as while it sees a close object
+      msgs.append((0x21d, bytes.fromhex("52124B0C402AD294" if f % 4 else "52124B0C402AD6B5"), 2))
     if f % 50 == 0:
       msgs.append(p.make_can_msg("CAM_LANEINFO", 2, {"NO_ERR_BIT": self.camera_booting}))
     for at, event in [e for e in self.pending if e[0] <= f]:
@@ -293,6 +295,14 @@ class TestMazdaLongitudinal(unittest.TestCase):
       self.assertEqual(0x02, dat[4] & 0x02)  # ACC_ACTIVE stays
       self.assertEqual(4096, ((dat[2] & 0x03) << 11) | (dat[3] << 3) | (dat[4] >> 5))
     self.assertEqual(0., car.actuators.accel)
+
+  def test_the_cameras_tsr_object_goes_to_the_car_frame_for_frame(self):
+    for long in (True, False):
+      with self.subTest(openpilot_longitudinal=long):
+        car = MazdaCar(alpha_long=long)
+        car.step(100)
+        sent = [dat.hex().upper() for _, _, dat, _ in car.sent(0x21d, bus=0)]
+        self.assertEqual(["52124B0C402AD6B5", "52124B0C402AD294"] * 25, sent)
 
   def test_body_hold(self):
     car = MazdaCar()

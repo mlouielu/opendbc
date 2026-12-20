@@ -217,5 +217,18 @@ class TestSteeringControl(unittest.TestCase):
     self.assertEqual(1, self.parse(dat, 0)["LDW"])
 
 
+class TestTsrObject(unittest.TestCase):
+  def test_the_camera_msg_goes_out_as_sent(self):
+    packer = CANPacker("mazda_2017")
+    cp = CANParser("mazda_2017", [("CAM_TSR_OBJECT", float('nan'))], 2)
+    # idle, a speed sign, a close object (route 60 seg 3), and every bit alone
+    frames = ["7F3FFF00000AFFFF", "7F3FFF0C402AFFFF", "52124B00000AD294", "52124B00000AD6B5", "FFFFFFFFFFFFFFFF", "0000000000000000"]
+    frames += [(1 << bit).to_bytes(8, "little").hex() for bit in range(64)]
+    for cam in frames:
+      cp.update([(0, [(0x21d, bytes.fromhex(cam), 2)])])
+      addr, dat, bus = mazdacan.create_tsr_object(packer, cp.vl["CAM_TSR_OBJECT"])
+      self.assertEqual((0x21d, cam.upper(), 0), (addr, dat.hex().upper(), bus))
+
+
 if __name__ == "__main__":
   unittest.main()

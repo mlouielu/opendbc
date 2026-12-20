@@ -128,6 +128,10 @@ class CarState(CarStateBase):
     # camera signals
     self.cam_lkas = cp_cam.vl["CAM_LKAS"]
     self.cam_laneinfo = cp_cam.vl["CAM_LANEINFO"]
+    # every frame of the camera's since the last update, each to be passed on once
+    tsr = cp_cam.vl_all["CAM_TSR_OBJECT"]
+    self.cam_tsr_objects = [dict(zip(tsr, frame, strict=True)) for frame in zip(*tsr.values(), strict=True)]
+
     ret.steerFaultPermanent = cp_cam.vl["CAM_LKAS"]["ERR_BIT_1"] == 1
     # on MAZDA_CX9, CAM_PEDESTRIAN comes from the car side (bus 0) instead of the camera
     if self.CP.carFingerprint != CAR.MAZDA_CX9:
@@ -221,7 +225,8 @@ class CarState(CarStateBase):
   @staticmethod
   def get_can_parsers(CP):
     pt_messages = []
-    cam_messages = []
+    # not required: whether every Mazda's camera sends it isn't known. 50 Hz on the 2022 CX-5
+    cam_messages = [("CAM_TSR_OBJECT", float('nan'))]
     if CP.openpilotLongitudinalControl:
       pt_messages = [
         ("PEDALS", 50),
@@ -234,7 +239,7 @@ class CarState(CarStateBase):
         ("EPB", float('nan')),
         ("NEW_MSG_33", float('nan')),
       ]
-      cam_messages = [("CAM_LANEINFO", 2), ("CAM_SETTINGS", float('nan'))]
+      cam_messages += [("CAM_LANEINFO", 2), ("CAM_SETTINGS", float('nan'))]
 
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),

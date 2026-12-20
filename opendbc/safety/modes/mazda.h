@@ -11,6 +11,7 @@
 #define MAZDA_STEER_TORQUE  0x240U
 #define MAZDA_ENGINE_DATA   0x202U
 #define MAZDA_PEDALS        0x165U
+#define MAZDA_TSR           0x21DU
 
 // openpilot longitudinal only. ISO 14229 requests to the radar, physically addressed
 #define MAZDA_RADAR_DIAG_PHYS_REQ 0x764U
@@ -299,6 +300,7 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
 static safety_config mazda_init(uint16_t param) {
   static const CanMsg MAZDA_TX_MSGS[] = {
     {MAZDA_LKAS, 0, 8, .check_relay = true},
+    {MAZDA_TSR, 0, 8, .check_relay = true},
     {MAZDA_CRZ_BTNS, 0, 8, .check_relay = false},
     {MAZDA_LKAS_HUD, 0, 8, .check_relay = true},
   };
@@ -307,6 +309,7 @@ static safety_config mazda_init(uint16_t param) {
   // and again when it hands control back, single ownership is up to openpilot
   static const CanMsg MAZDA_LONG_TX_MSGS[] = {
     {MAZDA_LKAS, 0, 8, .check_relay = true},
+    {MAZDA_TSR, 0, 8, .check_relay = true},
     {MAZDA_CRZ_BTNS, 0, 8, .check_relay = false},
     {MAZDA_LKAS_HUD, 0, 8, .check_relay = true},
     {MAZDA_RADAR_DIAG_PHYS_REQ, 0, 8, .check_relay = false},

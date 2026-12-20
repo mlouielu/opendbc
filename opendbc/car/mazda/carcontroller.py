@@ -210,6 +210,10 @@ class CarController(CarControllerBase):
       addr, dat, bus = mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required, self.own_cruise_shown)
       can_sends.append((addr, self.crz_ctrl_replay.cam_laneinfo(dat), bus))  # developer only, off by default
 
+    # the camera's CAM_TSR_OBJECT, a frame of openpilot's for each of the camera's
+    for cam_msg in CS.cam_tsr_objects:
+      can_sends.append(mazdacan.create_tsr_object(self.packer, cam_msg))
+
     # send steering command
     can_sends.append(mazdacan.create_steering_control(self.packer, self.CP, self.frame, apply_torque, CS.cam_lkas,
                                                       ldw_vibration=self.crz_ctrl_replay.lkas_ldw))  # developer only

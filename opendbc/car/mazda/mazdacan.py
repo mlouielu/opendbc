@@ -96,6 +96,30 @@ def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool,
   return packer.make_can_msg("CAM_LANEINFO", 0, values)
 
 
+def create_tsr_object(packer, cam_msg: dict):
+  # the camera's msg as it sent it, which the panda keeps from the car: the traffic sign speed limit for the cluster
+  # and the close-range object (the DBC's comments). Every bit is in a signal, so the copy is whole
+  values = dict(cam_msg)
+
+  values.update({
+    "CLOSE_OBJECT_0": 0x52,
+    "CLOSE_OBJECT_FLAG_CANDIDATE": 0,
+    "CLOSE_OBJECT_1": 18,
+    "CLOSE_OBJECT_2": 0x4B,
+    "TSR_SPEED": 0,
+    "RESERVED_B4_BIT5": 0,
+    "TSR_B4_BIT4_CANDIDATE": 0,
+    "RESERVED_B4_LOW": 0,
+    "RESERVED_B5_HIGH": 0,
+    "TSR_SIGN_PRESENT": 0,
+    "RESERVED_B5_BIT4": 0,
+    "TSR_B5_LOW_CANDIDATE": 10,
+    "CLOSE_OBJECT_6": 0xD2,
+    "CLOSE_OBJECT_7": 0x94,
+  })
+  return packer.make_can_msg("CAM_TSR_OBJECT", 0, values)
+
+
 def create_button_cmd(packer, CP, counter, button):
 
   can = int(button == Buttons.CANCEL)

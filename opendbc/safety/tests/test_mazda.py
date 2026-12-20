@@ -13,10 +13,10 @@ class TestMazdaSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTes
   DBC = "mazda_2017"
   SAFETY_MODEL = CarParams.SafetyModel.mazda
 
-  TX_MSGS = [[0x243, 0], [0x09d, 0], [0x440, 0]]
+  TX_MSGS = [[0x243, 0], [0x21d, 0], [0x09d, 0], [0x440, 0]]
   STANDSTILL_THRESHOLD = .1
-  RELAY_MALFUNCTION_ADDRS = {0: (0x243, 0x440)}
-  FWD_BLACKLISTED_ADDRS = {2: [0x243, 0x440]}
+  RELAY_MALFUNCTION_ADDRS = {0: (0x243, 0x21d, 0x440)}
+  FWD_BLACKLISTED_ADDRS = {2: [0x243, 0x21d, 0x440]}
 
   MAX_RATE_UP = 10
   MAX_RATE_DOWN = 25
@@ -143,7 +143,7 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
   SAFETY_PARAM = MazdaSafetyFlags.LONG
 
   RADAR_BUSES = (0, 2)
-  TX_MSGS = [[0x243, 0], [0x09d, 0], [0x440, 0], [0x764, 0],
+  TX_MSGS = [[0x243, 0], [0x21d, 0], [0x09d, 0], [0x440, 0], [0x764, 0],
              *[[addr, bus] for addr in (0x21b, 0x21c, *RADAR_FRAMES) for bus in (0, 2)]]
 
   def _pcm_status_msg(self, enable):

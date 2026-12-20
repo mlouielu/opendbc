@@ -4,6 +4,7 @@ from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import BITS_ONLY_FRAMES, PULSE_FRAMES
 from opendbc.car.mazda.radar_race import (HOLD_SILENCE, LAUNCH_FIRST, OWN_CRUISE, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
+                                          REJOIN, REJOIN_DROP_FRAMES, REJOIN_PRESS_FRAMES, REJOIN_WAIT_FRAMES, Rejoin,
                                           RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES,
                                           SILENCING_MODES, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence,
                                           RaceFrames)
@@ -886,6 +887,172 @@ class TestOwnCruise(unittest.TestCase):
     car.step(100)
     self.assertFalse(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
     self.assertGreater(len(car.sent(0x21b, bus=0, since=start + 200)), 40)
+
+
+class TestRejoin(unittest.TestCase):
+  def run_it(self, rejoin, frames, pcm_off_at=2, pcm_on_at=None, allowed_at=None):
+    out = []
+    for i in range(frames):
+      pcm = i < pcm_off_at or (pcm_on_at is not None and i >= pcm_on_at)
+      frame = radar_frame(i % 16, set_allowed=allowed_at is not None and i >= allowed_at)
+      out.append((rejoin.update(True, i == 0, True, pcm, frame), rejoin.active, rejoin.standby))
+    return out
+
+  def test_res_once_the_cruise_ended_and_the_radar_takes_it(self):
+    out = self.run_it(Rejoin(), 20, pcm_off_at=3, pcm_on_at=10, allowed_at=6)
+    self.assertEqual([False] * 6 + [True] * 4 + [False] * 10, [press for press, _, _ in out])
+    self.assertEqual([True] * 10 + [False] * 10, [active for _, active, _ in out])
+    self.assertFalse(any(standby for _, _, standby in out))
+
+  def test_res_and_the_own_standby_frame_for_a_radar_that_doesnt(self):
+    out = self.run_it(Rejoin(), 80, pcm_off_at=3)
+    first = 3 + REJOIN_WAIT_FRAMES + 1
+    last = 3 + REJOIN_PRESS_FRAMES + 1
+    self.assertEqual(list(range(first, last)), [i for i, (press, _, _) in enumerate(out) if press])
+    self.assertEqual(list(range(first, last)), [i for i, (_, _, standby) in enumerate(out) if standby])
+    self.assertEqual(list(range(last)), [i for i, (_, active, _) in enumerate(out) if active])
+
+  def test_the_race_goes_on_when_the_cruise_doesnt_end(self):
+    out = self.run_it(Rejoin(), 80, pcm_off_at=1000)
+    self.assertFalse(any(press for press, _, _ in out))
+    self.assertEqual(list(range(REJOIN_DROP_FRAMES + 1)), [i for i, (_, active, _) in enumerate(out) if active])
+
+  def test_once_per_return_of_the_radar(self):
+    rejoin = Rejoin()
+    self.run_it(rejoin, 20, pcm_off_at=3, pcm_on_at=10, allowed_at=6)
+    self.assertFalse(any(active for _, active, _ in self.run_it(rejoin, 20)))
+    rejoin.update(True, False, False, True, None)  # silenced for the next hold
+    self.assertTrue(self.run_it(rejoin, 20)[0][1])
+
+  def test_off_ends_it(self):
+    rejoin = Rejoin()
+    self.run_it(rejoin, 5, pcm_off_at=3)
+    self.assertTrue(rejoin.active)
+    self.assertFalse(rejoin.update(False, False, True, False, radar_frame(set_allowed=True)))
+    self.assertFalse(rejoin.active)
+
+
+class RejoinCar(RaceCar):
+  """The car after the silenced radar's return: the PCM's cruise on under openpilot's frames, the radar in standby
+  and long enough up. The PCM ends its cruise on a frame it takes without ACC_ACTIVE and takes a RES while the last
+  frame it took has ACC_SET_ALLOWED. The radar allows a SET only with the PCM's cruise off, and engages with it"""
+  def __init__(self, mode=REJOIN, radar_ready=True, pcm_takes_res=True):
+    super().__init__(mode)
+    self.radar_ready = radar_ready
+    self.pcm_takes_res = pcm_takes_res
+    self.radar_engaged = False
+    self.speed_kph = 60.
+    self.torque = 0.
+    self.acc_at: list[bool] = []  # the PCM's cruise as the car state read it, by frame
+    self.step(300, accel=0.5)
+    self.sticky_pcm = True
+    self.CI.CC.hold_silence.radar_up = RADAR_UP_FRAMES
+
+  def cc(self, **kw):
+    CC = super().cc(**kw).as_builder()
+    CC.latActive = CC.enabled
+    CC.actuators.torque = self.torque
+    return CC.as_reader()
+
+  def step(self, n=1, **cc):
+    for _ in range(n):
+      self.radar_set_allowed = self.radar_ready and not self.acc_active
+      frame = self.frame
+      super().step(1, **cc)
+      self.acc_at.append(self.radar.obs.stock_cruise_engaged)
+      res = [dat for f, addr, dat, _ in self.sends if f == frame and addr == 0x9d and dat[0] & 0x04]
+      if res and self.pcm_takes_res and not self.acc_active and self.pcm_took[-1][1][4] & 0x04:
+        self.acc_active = True
+        self.radar_engaged = self.radar_ready
+    return self.CS
+
+
+class TestRejoinOnTheCar(unittest.TestCase):
+  def test_the_radar_joins_and_openpilot_stays_engaged(self):
+    car = RejoinCar()
+    start = car.frame
+    car.step(200, accel=0.5)
+    self.assertTrue(car.acc_active and car.radar_engaged)
+    self.assertTrue(all(car.enabled[start:]))
+    self.assertTrue(car.sent(0x9d, since=start))
+    self.assertTrue(all(dat[0] == 0x04 for _, _, dat, _ in car.sent(0x9d, since=start)))
+    off = [f for f, dat, radar in car.pcm_took if f >= start and radar and not dat[4] & 0x02]
+    self.assertTrue(off)
+    # none of openpilot's frames while the cruise is off: the radar allows the SET itself
+    on_again = car.sent(0x21b, bus=0, since=off[0])[0][0]
+    self.assertLess(on_again - off[0], REJOIN_WAIT_FRAMES + 10)
+    self.assertTrue(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
+    self.assertAlmostEqual(4096 + 512, accel_raw(car.sent(0x21b, bus=0)[-1][2]), delta=1)
+    self.assertEqual([], car.sent(0x21c, since=on_again + 10))  # the radar's own CRZ_CTRL is right again
+
+  def test_only_once(self):
+    car = RejoinCar(radar_ready=False)  # it doesn't join: still in standby after
+    car.step(200, accel=0.5)
+    self.assertTrue(car.sent(0x9d))
+    start = car.frame
+    car.step(600, accel=0.5)
+    self.assertEqual([], car.sent(0x9d, since=start))
+    self.assertTrue(car.acc_active)
+
+  def test_a_radar_that_still_refuses_leaves_the_cruise_openpilots(self):
+    car = RejoinCar(radar_ready=False)
+    start = car.frame
+    car.step(200, accel=0.5)
+    self.assertTrue(car.acc_active)
+    self.assertFalse(car.radar_engaged)
+    self.assertTrue(all(car.enabled[start:]))
+    standby = [f for f, _, dat, _ in car.sent(0x21b, bus=0, since=start) if not dat[4] & 0x02]
+    self.assertTrue(standby)
+    self.assertTrue(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
+    self.assertTrue(car.sent(0x21c, bus=0, since=car.frame - 4))
+
+  def test_a_res_the_pcm_doesnt_take_is_a_disengagement(self):
+    car = RejoinCar(pcm_takes_res=False)
+    start = car.frame
+    car.step(200, accel=0.5)
+    self.assertFalse(car.acc_active)
+    self.assertFalse(car.enabled[-1])
+    gap = car.enabled[start:].index(False)
+    self.assertLess(gap, REJOIN_DROP_FRAMES + REJOIN_PRESS_FRAMES)
+    self.assertEqual([], [f for f, _, dat, _ in car.sent(0x21b, since=start + gap) if dat[4] & 0x02])
+
+  def test_no_torque_while_the_cruise_is_off(self):
+    car = RejoinCar()
+    car.torque = -0.1  # the simulated driver's torque reads -127, which keeps a positive command at 0
+    car.step(300, accel=0.5)
+    self.assertTrue(car.radar_engaged)
+    off = [f for f in range(300, car.frame) if not car.acc_at[f]]
+    self.assertTrue(off)
+    by_frame = {f: ((dat[0] & 0x0F) << 8 | dat[1]) - 2048 for f, _, dat, _ in car.sent(0x243)}
+    self.assertTrue(all(by_frame[f] == 0 for f in off))
+    self.assertLess(by_frame[off[0] - 1], 0)
+    self.assertEqual(-80, by_frame[car.frame - 1])
+
+  def test_not_before_the_radar_is_up_braking_slow_or_in_own_cruise(self):
+    for what in ("radar_up", "braking", "slow", "mode"):
+      with self.subTest(what=what):
+        car = RejoinCar(OWN_CRUISE if what == "mode" else REJOIN)
+        if what == "radar_up":
+          car.CI.CC.hold_silence.radar_up = 100
+          car.step(200, accel=0.5)
+        else:
+          if what == "slow":
+            car.speed_kph = 5.
+          car.step(200, accel=-1. if what == "braking" else 0.5)
+        self.assertEqual([], car.sent(0x9d))
+        self.assertTrue(car.acc_active)
+        self.assertFalse(car.radar_engaged)
+
+  def test_the_brake_in_the_gap_ends_it(self):
+    car = RejoinCar()
+    start = car.frame
+    while car.acc_active:
+      car.step(1, accel=0.5)
+    car.brake = True
+    car.step(100, accel=0.5)
+    self.assertFalse(car.acc_active)
+    self.assertFalse(car.enabled[-1])
+    self.assertEqual([], [f for f, _, dat, _ in car.sent(0x21b, since=start + 5) if dat[4] & 0x02 and f > car.frame - 90])
 
 
 class TestWayOut(unittest.TestCase):

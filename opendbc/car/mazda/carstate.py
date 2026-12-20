@@ -212,7 +212,8 @@ class CarState(CarStateBase):
     else:
       # the radar's own MRCC controls speed and openpilot only steers, as without openpilot longitudinal. Not while
       # the radar is quiet on its way to being owned, nor after it came back unasked
-      ret.cruiseState.enabled = self.radar.stock_cruise_engaged and not self.radar.acc_faulted
+      # developer only (radar_race.py, REJOIN): nor does the cruise end while openpilot has the radar join it
+      ret.cruiseState.enabled = (self.radar.stock_cruise_engaged or self.radar.bridge_cruise) and not self.radar.acc_faulted
     # PEDALS.STANDSTILL only means the wheels stopped. Reporting it deadlocks every stop
     ret.cruiseState.standstill = False
     ret.accFaulted = self.radar.acc_faulted

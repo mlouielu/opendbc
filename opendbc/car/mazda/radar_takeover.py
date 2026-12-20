@@ -170,6 +170,9 @@ class RadarTakeover:
     # developer only, set by the car controller (radar_race.py): the first default session request of a release goes
     # out UDS_MIN_GAP_FRAMES after the last tester present, not a whole period after. Its repeats keep the period
     self.fast_release = False
+    # developer only, set by the car controller (radar_race.py, REJOIN): the car state keeps the cruise engaged while
+    # openpilot lets the PCM's end and presses RES for the radar to join
+    self.bridge_cruise = False
     self.released_from_owned = False  # this release began with the radar silenced
 
   @property

@@ -52,6 +52,21 @@ OWN_CRUISE (7)  LAUNCH_FIRST, and the cruise over a radar in standby is openpilo
     whenever main is on and the brake is up, as with the radar silenced. The counter is one further, so the PCM
     takes openpilot's and the radar's are repeats. UNTESTED: whether what takes the SET reads the PCM's choice or
     every frame, as what decides the hold does
+REJOIN (8)  OWN_CRUISE, and the restarted radar's MRCC is made to join. It joins no cruise that runs: with the PCM's
+  cruise on under openpilot's frames its standby frame had ACC_SET_ALLOWED in 0 of 6,717 frames in the first 12 s
+  after a return and in 18 of 2,108 from then to 60 s, and it engaged after none of 8 SET or RES presses there
+  (routes 98 to a2). With the cruise ended it has the bit 0.06 s later (route 9d), and a RES then engaged the PCM
+  within 0.08 s and the radar with it (10 of 10). So, once, when the radar has talked for RADAR_UP_FRAMES and the
+  car rolls with nothing to brake for:
+  - openpilot's frames stop. The PCM is left with the radar's standby frames and ends its cruise
+  - RES is pressed for the driver as soon as the radar's frame has ACC_SET_ALLOWED, or REJOIN_WAIT_FRAMES after the
+    cruise ended whatever it says, then with openpilot's own standby frame behind the radar's as in OWN_CRUISE: the
+    PCM takes the RES either way, a radar that still refuses leaves the cruise openpilot's alone
+  - the car state keeps the cruise engaged meanwhile (radar_takeover.py, bridge_cruise), so openpilot doesn't
+    disengage. Past REJOIN_PRESS_FRAMES without the PCM's cruise it does, as for any cruise that ended
+  The panda lets openpilot's RES through and engages again only in its rejoin window (safety/modes/mazda.h,
+  MAZDA_REJOIN_WINDOW, 0.5 s from the cruise's end), and exits controls for that gap: no steering torque in it.
+  UNTESTED, all of it: how many standby frames the PCM takes before its cruise ends, and how the gap feels
 
 From the plan's first frame asking to go to the unlatch pulse, at a body-held stop (the simulated car of
 tests/test_radar_race.py, TestLaunchOrder, with the radar's restart as logged, below): HOLD_SILENCE 0.57 to 1.28 s
@@ -81,7 +96,7 @@ Selector (override) control for an engaged radar's hard braking, as radar_shadow
 Advanced PID Control, 2006; hysteresis after Liberzon, Switching in Systems and Control, 2003): below
 BRAKE_PRIORITY_ON the frame carries min(radar, openpilot) until the radar is back above BRAKE_PRIORITY_OFF.
 
-HEURISTIC: SILENCE_AFTER_FRAMES, SETTLED_CYCLES and the RESUME_ timings are chosen, not derived. POWER_ON_FRAMES is
+HEURISTIC: SILENCE_AFTER_FRAMES, SETTLED_CYCLES, the RESUME_ timings and all of REJOIN_ are chosen, not derived. POWER_ON_FRAMES is
 the count in every restart logged, nothing says the radar keeps to it. RADAR_UP_FRAMES is the ~12 s a restarted
 radar takes before it accepts a SET, and a margin: one event says a radar silenced while it starts up comes back
 faulted (route 98, 0.36 s after its return), nothing says how long it needs. Until then a stop is held as in RACE,
@@ -98,11 +113,12 @@ from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_AC
                                            RELEASE_FAST_WEIGHT)
 from opendbc.car.mazda.radar_shadow import BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, crz_info_accel
 
-OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE = range(8)
-SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE)
+OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE, REJOIN = range(9)
+SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE, REJOIN)
 # the stop is let go on the plan's first frame asking to go
-FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE)
-LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE)  # the launch is openpilot's with the radar still silent
+FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE, REJOIN)
+LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE, REJOIN)  # the launch is openpilot's with the radar still silent
+OWN_CRUISE_MODES = (OWN_CRUISE, REJOIN)  # openpilot's CRZ_CTRL and standby frames behind a radar in standby
 
 STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0
 POWER_ON_FRAMES = 13       # the radar's status 0x03 frames after a restart, counter 0
@@ -115,6 +131,13 @@ RADAR_UP_FRAMES = 1500     # control frames (15 s) the radar has talked since it
 RESUME_PRESS_FRAMES = 30   # 0.3 s of RES, the driver's presses are 0.13 to 0.19 s
 RESUME_RETRY_FRAMES = 200  # from one press to the next while the radar still isn't engaged
 RESUME_MAX_PRESSES = 3
+
+REJOIN_DROP_FRAMES = 30   # control frames (0.3 s) for the PCM's cruise to end once openpilot's frames stop, or the race goes on
+REJOIN_WAIT_FRAMES = 10   # 0.1 s from the cruise's end for the radar's ACC_SET_ALLOWED, then RES whatever it says
+REJOIN_PRESS_FRAMES = 40  # 0.4 s from the cruise's end for the PCM to take the RES: inside the panda's window of 0.5 s
+REJOIN_MIN_SPEED = 3.0    # m/s
+REJOIN_MIN_ACCEL = -0.3   # m/s^2, the plan's: nothing to brake for while the cruise is off
+REJOIN_MAX_TORQUE = 0.2   # of the steering torque limit: the torque is off for the gap
 
 
 def crz_info_engaged(dat: bytes) -> bool:
@@ -279,6 +302,50 @@ class HoldSilence:
     # cruise dropped for 0.55 s). A launch called off is a hold again, behind the radar's frames while it starts up
     elif self.radar_up and race_settled:
       self.state, self.held_frames = self.IDLE, 0
+
+
+class Rejoin:
+  """REJOIN: openpilot's frames withheld until the PCM's cruise ends, then RES, so the restarted radar's MRCC joins"""
+  IDLE, DROP, PRESS = range(3)
+
+  def __init__(self):
+    self.state = self.IDLE
+    self.frames = 0
+    self.tried = False  # once per return of the radar
+
+  @property
+  def active(self) -> bool:
+    return self.state != self.IDLE
+
+  @property
+  def standby(self) -> bool:
+    """The radar had its time: openpilot's own standby frame behind the radar's, should it still withhold the bit"""
+    return self.state == self.PRESS and self.frames > REJOIN_WAIT_FRAMES
+
+  def update(self, on: bool, ready: bool, radar_alive: bool, pcm_cruise: bool, stock_frame: bytes | None) -> bool:
+    """Every control frame. on: the mode runs, openpilot is engaged and nothing ended its cruise. ready: the race is
+    settled behind a radar in standby that has started up, and the car may coast a moment. True while RES is to be
+    pressed"""
+    if not radar_alive:
+      self.tried = False
+    if not on:
+      self.state = self.IDLE
+      return False
+    if self.state == self.IDLE:
+      if ready and not self.tried:
+        self.state, self.frames, self.tried = self.DROP, 0, True
+      return False
+    self.frames += 1
+    if self.state == self.DROP:
+      if not pcm_cruise:
+        self.state, self.frames = self.PRESS, 0
+      elif self.frames > REJOIN_DROP_FRAMES:
+        self.state = self.IDLE
+      return False
+    if pcm_cruise or self.frames > REJOIN_PRESS_FRAMES:
+      self.state = self.IDLE
+      return False
+    return self.frames > REJOIN_WAIT_FRAMES or (crz_info_standby(stock_frame) and crz_info_set_allowed(stock_frame))
 
 
 class AutoResume:

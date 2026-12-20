@@ -245,6 +245,92 @@ class TestMazdaLongSafety(common.LongitudinalAccelSafetyTest, TestMazdaSafety):
     self._rx(self._pedals_msg(acc_active=True))
     self.assertFalse(self.safety.get_controls_allowed())
 
+  def _rejoin_window(self):
+    return self.safety.safety_a.state.mazda_rejoin_window
+
+  def _res_tx(self):
+    return self._tx(self._buttons_msg(RES=1))
+
+  def test_rejoin_window_after_a_cruise_that_ended_by_itself(self):
+    self._engage()
+    for _ in range(600):  # past the lockout a reset leaves none of anyway
+      self._rx(self._pedals_msg(acc_active=True))
+    self._rx(self._pedals_msg(acc_active=False))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertEqual(25, self._rejoin_window())
+    self.assertTrue(self._res_tx())
+    self.assertFalse(self._tx(self._buttons_msg(SET_P=1)))
+    self.assertFalse(self._tx(self._buttons_msg(RES=1, SET_M=1)))
+    # openpilot's RES isn't received, the rising edge engages on the window alone
+    self._rx(self._pedals_msg(acc_active=True))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertEqual(0, self._rejoin_window())
+
+  def test_rejoin_window_runs_out(self):
+    self._engage()
+    for _ in range(10):  # the driver's press is long past
+      self._rx(self._buttons_msg())
+    self._rx(self._pedals_msg(acc_active=False))
+    for left in range(24, -1, -1):
+      self._rx(self._pedals_msg(acc_active=False))
+      self.assertEqual(left, self._rejoin_window())
+      self.assertEqual(left > 0, self._res_tx())
+    self._rx(self._pedals_msg(acc_active=True))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_no_rejoin_window_after_the_brake_or_cancel(self):
+    # the brake in the frame the cruise ends with, before it, and in the window
+    for brake_frames in (0, 1, 3):
+      with self.subTest(brake_frames=brake_frames):
+        self._reset_safety_hooks()
+        self._rx(self._speed_msg(20))
+        self._engage()
+        for _ in range(brake_frames):
+          self._rx(self._pedals_msg(acc_active=True, brake=True))
+        self._rx(self._pedals_msg(acc_active=False, brake=True))
+        self.assertEqual(0, self._rejoin_window())
+        self.assertFalse(self._res_tx())
+    self._reset_safety_hooks()
+    self._engage()
+    self._rx(self._pedals_msg(acc_active=False))
+    self._rx(self._pedals_msg(acc_active=False, brake=True))
+    self.assertEqual(0, self._rejoin_window())
+    for when in ("before", "in the window"):
+      with self.subTest(cancel=when):
+        self._reset_safety_hooks()
+        self._engage()
+        if when == "before":
+          self._rx(self._buttons_msg(CAN_OFF=1))
+        self._rx(self._pedals_msg(acc_active=False))
+        if when != "before":
+          self._rx(self._buttons_msg(CAN_OFF=1))
+        self.assertEqual(0, self._rejoin_window())
+        self.assertFalse(self._res_tx())
+        self._rx(self._pedals_msg(acc_active=True))
+        self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_no_rejoin_window_without_controls(self):
+    # a cruise that never was openpilot's
+    self._rx(self._pedals_msg(acc_active=True))
+    self._rx(self._pedals_msg(acc_active=False))
+    self.assertEqual(0, self._rejoin_window())
+    self.assertFalse(self._res_tx())
+
+  def test_rejoin_lockout(self):
+    self._engage()
+    self._rx(self._pedals_msg(acc_active=False))
+    self._rx(self._pedals_msg(acc_active=True))  # rejoined, 1 msg into the lockout
+    self.assertTrue(self.safety.get_controls_allowed())
+    for _ in range(497):
+      self._rx(self._pedals_msg(acc_active=True))
+    self._rx(self._pedals_msg(acc_active=False))  # the 499th msg after the window opened
+    self.assertEqual(0, self._rejoin_window())
+    self.assertFalse(self._res_tx())
+    self._engage()
+    self._rx(self._pedals_msg(acc_active=True))
+    self._rx(self._pedals_msg(acc_active=False))
+    self.assertEqual(25, self._rejoin_window())
+
   def test_cancel_with_enable_button(self):
     # a frame with both CAN_OFF and SET still cancels
     self._engage()

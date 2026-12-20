@@ -33,6 +33,15 @@
 // an ACC_ACTIVE rising edge engages within this many CRZ_BTNS msgs (1 s) of a SET+, SET- or RES press
 #define MAZDA_ENABLE_BUTTON_WINDOW 10U
 
+// openpilot longitudinal, developer only (car/mazda/radar_race.py, REJOIN): the one case where openpilot engages the
+// cruise itself. A cruise that was openpilot's and ended with neither the brake nor CANCEL may be engaged again by
+// openpilot's RES within this many PEDALS msgs (0.5 s), so the restarted radar's MRCC joins it. The PCM still decides
+// whether it takes that RES, as it does the driver's. Not again for MAZDA_REJOIN_LOCKOUT msgs (10 s) from one window's
+// start to the next, so a cruise the PCM keeps ending isn't kept alive.
+// HEURISTIC: both counts are chosen, not derived
+#define MAZDA_REJOIN_WINDOW  25U
+#define MAZDA_REJOIN_LOCKOUT 500U
+
 static uint8_t mazda_get_counter(const CANPacket_t *msg) {
   uint8_t cnt = 0U;
   if (msg->addr == MAZDA_CRZ_BTNS) {
@@ -95,14 +104,31 @@ static void mazda_rx_hook(const CANPacket_t *msg) {
       // CAN_OFF: disengage at once, and only a new press may engage again
       if (GET_BIT(msg, 0U)) {
         safety.mazda_enable_button_window = 0U;
+        safety.mazda_rejoin_window = 0U;
         exit_controls();
       }
     }
 
     if (msg_matches(msg, MAZDA_PEDALS, MAZDA_MAIN)) {
       bool cruise_engaged = GET_BIT(msg, 3U);  // ACC_ACTIVE
-      if (cruise_engaged && !safety.cruise_engaged_prev && (safety.mazda_enable_button_window > 0U)) {
+      bool brake = GET_BIT(msg, 4U);           // BRAKE_ON
+      if (safety.mazda_rejoin_lockout > 0U) {
+        safety.mazda_rejoin_lockout -= 1U;
+      }
+      if (cruise_engaged && !safety.cruise_engaged_prev &&
+          ((safety.mazda_enable_button_window > 0U) || (safety.mazda_rejoin_window > 0U))) {
         enter_controls();
+      }
+      if (cruise_engaged || brake) {
+        safety.mazda_rejoin_window = 0U;
+      } else if (safety.cruise_engaged_prev && safety.controls_allowed && (safety.mazda_rejoin_lockout == 0U)) {
+        // controls still allowed as the cruise ends: neither the brake nor CANCEL ended it
+        safety.mazda_rejoin_window = MAZDA_REJOIN_WINDOW;
+        safety.mazda_rejoin_lockout = MAZDA_REJOIN_LOCKOUT;
+      } else if (safety.mazda_rejoin_window > 0U) {
+        safety.mazda_rejoin_window -= 1U;
+      } else {
+        // nothing to count
       }
       if (!cruise_engaged) {
         exit_controls();
@@ -222,7 +248,9 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
     // allow resume spamming while controls allowed, but
     // only allow cancel while controls not allowed
     bool cancel_cmd = (msg->data[0] == 0x1U);
-    if (!safety.controls_allowed && !cancel_cmd) {
+    // RES alone, in a rejoin window (openpilot longitudinal only: the window never opens without it)
+    bool rejoin_cmd = (msg->data[0] == 0x4U) && (safety.mazda_rejoin_window > 0U);
+    if (!safety.controls_allowed && !cancel_cmd && !rejoin_cmd) {
       tx = false;
     }
   }

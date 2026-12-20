@@ -329,6 +329,8 @@ typedef struct {
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
 
   uint8_t mazda_enable_button_window;  // CRZ_BTNS msgs left in which a cruise ACC_ACTIVE rising edge may engage
+  uint8_t mazda_rejoin_window;         // PEDALS msgs left in which openpilot's own RES may engage the cruise again
+  uint16_t mazda_rejoin_lockout;       // PEDALS msgs left before another rejoin window may open
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:

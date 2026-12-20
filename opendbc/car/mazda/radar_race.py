@@ -154,7 +154,9 @@ RESUME_MAX_PRESSES = 3
 REJOIN_DROP_FRAMES = 30   # control frames (0.3 s) for the PCM's cruise to end once openpilot's frames stop, or the race goes on
 REJOIN_WAIT_FRAMES = 10   # 0.1 s from the cruise's end for the radar's ACC_SET_ALLOWED, then RES whatever it says
 REJOIN_PRESS_FRAMES = 40  # 0.4 s from the cruise's end for the PCM to take the RES: inside the panda's window of 0.5 s
-REJOIN_MIN_SPEED = 3.0    # m/s
+REJOIN_MIN_SPEED = 2.0    # m/s. HEURISTIC: under the creep openpilot launches at in these modes (2.5 m/s, openpilot
+                          # accel_boost.py TEST_CREEP_SPEED), above EARLY_RETURN_SPEED. It was 3.0: on route a8 the car
+                          # was under that for the whole of one return of three
 REJOIN_MIN_ACCEL = -0.3   # m/s^2, the plan's: nothing to brake for while the cruise is off
 REJOIN_MAX_TORQUE = 0.2   # of the steering torque limit: the torque is off for the gap
 

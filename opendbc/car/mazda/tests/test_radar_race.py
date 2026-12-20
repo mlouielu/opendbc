@@ -10,6 +10,7 @@ from opendbc.car.mazda.radar_race import (EARLY_RETURN_SPEED, EARLY_SILENCE_ACCE
                                           SILENCING_MODES, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence,
                                           RaceFrames)
 from opendbc.car.mazda.radar_takeover import UDS_DEFAULT_SESSION, UDS_MIN_GAP_FRAMES, UDS_PROGRAMMING_SESSION
+from opendbc.car.mazda.carcontroller import HEADLESS_FRAMES, HEADLESS_PERIOD
 from opendbc.car.mazda.tests.test_mazda_long import MazdaCar, accel_raw
 
 PACKER = CANPacker("mazda_2017")
@@ -889,6 +890,37 @@ class TestOwnCruise(unittest.TestCase):
         self.assertTrue(car.radar_talking)
         self.assertTrue(car.acc_active)
 
+  def cancels(self, car, since=0):
+    return [f for f, _, dat, _ in car.sent(0x9d, since=since) if dat[0] & 0x01]
+
+  def test_a_headless_cruise_is_cancelled(self):
+    # route a9: openpilot disengaged over a radar in standby, and the PCM's cruise went on alone
+    car = RaceCar(OWN_CRUISE)
+    car.speed_kph = 20.
+    car.radar_engaged = False
+    car.step(300, accel=0.5)
+    self.assertEqual([], self.cancels(car))
+    start = car.frame  # the PCM keeps its cruise on the radar's standby frames
+    car.step(100, enabled=False)
+    sent = self.cancels(car, since=start)
+    self.assertEqual([start + HEADLESS_FRAMES + HEADLESS_PERIOD * i for i in range(len(sent))], sent)
+    self.assertGreaterEqual(len(sent), 4)
+    car.acc_active = False  # the PCM takes it
+    car.step(5, enabled=False)
+    start = car.frame
+    car.step(100, enabled=False)
+    self.assertEqual([], self.cancels(car, since=start))
+
+  def test_no_cancel_while_someone_commands_the_cruise(self):
+    for radar_engaged in (True, False):  # the radar's own cruise openpilot left, and openpilot's over a radar in standby
+      car = RaceCar(OWN_CRUISE)
+      car.speed_kph = 20.
+      car.radar_engaged = radar_engaged
+      car.step(300, accel=0.5)
+      if radar_engaged:
+        car.step(200, enabled=False)
+      self.assertEqual([], self.cancels(car))
+
   def test_the_orange_wheel_through_a_silenced_hold(self):
     for mode, wheel in ((OWN_CRUISE, 2), (LAUNCH_FIRST, 0)):
       with self.subTest(mode=mode):
@@ -1085,6 +1117,18 @@ class TestRejoinOnTheCar(unittest.TestCase):
     self.assertTrue(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
     self.assertAlmostEqual(4096 + 512, accel_raw(car.sent(0x21b, bus=0)[-1][2]), delta=1)
     self.assertEqual(0, car.sent(0x440, bus=0)[-1][2][3] >> 2 & 0x3)  # the radar's own CRZ_CTRL is right again
+
+  def test_the_radar_joins_a_pcm_that_keeps_its_cruise_after_a_cancel(self):
+    # route a9: the PCM's cruise went on with openpilot's frames stopped, the rejoin's 0.3 s ran out
+    car = RejoinCar(pcm_ends_itself=False)
+    start = car.frame
+    car.step(200, accel=0.5)
+    self.assertTrue(car.acc_active and car.radar_engaged)
+    self.assertTrue(all(car.enabled[start:]))
+    btns = [dat[0] for _, _, dat, _ in car.sent(0x9d, since=start)]
+    self.assertEqual([0x01], btns[:1])  # one CANCEL
+    self.assertTrue(len(btns) > 1 and all(b == 0x04 for b in btns[1:]))  # then RES
+    self.assertTrue(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
 
   def test_only_once(self):
     car = RejoinCar(radar_ready=False)  # it doesn't join: still in standby after

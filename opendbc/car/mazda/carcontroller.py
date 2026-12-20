@@ -21,6 +21,15 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 # openpilot longitudinal
 # when a cancel makes openpilot disengage, the car's own response to that cancel is still 60 to 90 ms away
 CANCEL_DELAY_FRAMES = 20
+# A headless cruise: the PCM's cruise engaged with nobody commanding it, the radar's frames in standby and none of
+# openpilot's behind them. The PCM doesn't end it for that: on route a9 (seg 2 +8.2) openpilot disengaged 3 s after
+# the radar's return, its frames stopped, and with ACCEL_REQUEST at its standby 4.0 the PCM took the car from 2 to
+# 32 km/h in 11 s, no gas, until the driver braked 14 s on. CANCEL ends it, HEADLESS_FRAMES after it began and every
+# HEADLESS_PERIOD until the PCM's cruise is off: the PCM answers a CANCEL in 60 to 90 ms, and one landing after the
+# cruise ended turns main off. HEURISTIC: HEADLESS_FRAMES is twice the 1 to 5 frames the radar's or openpilot's
+# first engaged frame follows the PCM's cruise by at a SET (routes a4 to a9)
+HEADLESS_FRAMES = 10
+HEADLESS_PERIOD = 20
 LEAD_SEEN_BEFORE_SHOW = 0.5   # s
 LEAD_LOST_BEFORE_CLEAR = 1.0  # s
 RADAR_BUSES = (0, 2)      # the panda doesn't forward what it sends: the body reads bus 0, the camera bus 2
@@ -108,6 +117,7 @@ class CarController(CarControllerBase):
     self.hold_silence = HoldSilence()
     self.auto_resume = AutoResume()
     self.rejoin = Rejoin()
+    self.headless_frames = 0  # control frames of a headless cruise
     self.own_cruise_shown = False  # OWN_CRUISE_MODES: the cruise with the radar in standby or silenced, for the cluster
     self.resume_frames = 0
     self.camera_fault_popup = mazdacan.CameraFaultPopup()
@@ -141,7 +151,10 @@ class CarController(CarControllerBase):
 
     if self.CP.openpilotLongitudinalControl:
       self.radar = CS.radar
-      if CC.cruiseControl.cancel:
+      if self.headless_frames >= HEADLESS_FRAMES:
+        if (self.headless_frames - HEADLESS_FRAMES) % HEADLESS_PERIOD == 0:
+          can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
+      elif CC.cruiseControl.cancel:
         # until the radar is first silenced, any engagement is the driver's own MRCC: leave it alone.
         # Then wait out the car's own answer to what made openpilot cancel, a CANCEL landing after cruise
         # already ended turns main off
@@ -260,6 +273,13 @@ class CarController(CarControllerBase):
                                       not CS.cancel_button, rejoin_ready, self.radar.alive, self.radar.obs.stock_cruise_engaged, stock)
     self.radar.bridge_cruise = self.rejoin.active  # the car state reads it
     racing = racing and not self.rejoin.active
+
+    # nobody commands the PCM's cruise: the radar is in standby and openpilot sends nothing behind it
+    if (self.radar.obs.stock_cruise_engaged and self.radar.alive and not racing and not frames_on and
+        (stock is None or crz_info_standby(stock))):
+      self.headless_frames += 1
+    else:
+      self.headless_frames = 0
 
     engaged = CC.enabled and not race_ended and (self.radar.owned or racing or (hold.active and race_on))
     stopping = CC.actuators.longControlState == LongCtrlState.stopping

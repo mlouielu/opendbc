@@ -115,7 +115,7 @@ AEB_ABLATION_SUITE_82 = (
 SBS_STATUS_SUITE = tuple(
   AebTestCase(f"STATUS_{status:02X}" + suffix, set_error_status=True, status=status, clear_acc_set_allowed=True,
               set_bit53=True)
-  for status, suffix in ((0x8D, "_REF"), (0x85, ""), (0x89, ""), (0x81, ""), (0x0D, ""), (0x8C, ""), (0x8D, "_END"))
+  for status, suffix in ((0x8D, "_REF"), (0x2d, ""), (0x6d, ""), (0x4d, ""), (0xcd, ""), (0xed, ""), (0x8D, "_END"))
 )
 AEB_ABLATION_SUITE = SBS_STATUS_SUITE  # the suite CANCEL plays
 

@@ -161,20 +161,28 @@ class TestHoldSilence(unittest.TestCase):
     self.rolling(h, 100, v_ego=0.5, plan=-1.)
     self.assertFalse(h.active)
 
-  def test_early_back_only_above_the_return_speed(self):
+  def test_early_back_once_the_car_rolls_from_the_stop(self):
     h = self.driving()
     h.early = True
     self.rolling(h, v_ego=0.9, plan=-1.)
+    self.rolling(h, 100, radar_alive=False, plan=-1., v_ego=0.4)  # still on the way in
     self.assertTrue(h.want_silence)
     self.hold(h, 500, radar_alive=False)  # the stop
     self.hold(h, 100, radar_alive=False, plan=1.)  # the launch is openpilot's
-    self.rolling(h, 100, radar_alive=False, plan=1., v_ego=EARLY_RETURN_SPEED - 0.05)
-    self.rolling(h, 100, radar_alive=False, plan=-1., v_ego=0.4)  # and a stop again
     self.assertTrue(h.want_silence)
-    self.rolling(h, radar_alive=False, plan=1., v_ego=EARLY_RETURN_SPEED)
+    self.rolling(h, radar_alive=False, plan=1., v_ego=0.1)
     self.assertTrue(h.returning)
-    self.rolling(h, 5, plan=1., v_ego=2.)
+    self.rolling(h, 5, plan=1., v_ego=0.5)
     self.assertFalse(h.active)
+
+  def test_early_back_above_the_return_speed_when_no_stop_came(self):
+    h = self.driving()
+    h.early = True
+    self.rolling(h, v_ego=0.9, plan=-1.)
+    self.rolling(h, 300, radar_alive=False, plan=0.3, v_ego=EARLY_RETURN_SPEED - 0.05)  # a crawl
+    self.assertTrue(h.want_silence)
+    self.rolling(h, radar_alive=False, plan=0.3, v_ego=EARLY_RETURN_SPEED)
+    self.assertTrue(h.returning)
 
   def test_silenced_once_openpilot_has_held_a_standstill(self):
     h = self.driving()
@@ -862,7 +870,7 @@ class TestOwnCruise(unittest.TestCase):
     car.step(100, accel=0.5)
     self.assertEqual(0, self.wheel(car)[-1])
 
-  def test_silenced_on_the_way_into_the_stop_and_back_well_under_way(self):
+  def test_silenced_on_the_way_into_the_stop_and_back_once_it_rolls(self):
     for mode, early in ((OWN_CRUISE, True), (REJOIN, True), (LAUNCH_FIRST, False)):
       with self.subTest(mode=mode):
         car = RaceCar(mode).radar_long_up()
@@ -874,10 +882,9 @@ class TestOwnCruise(unittest.TestCase):
           continue
         car.speed_kph = 0.
         car.step(500, accel=-0.5, stopping=True)
-        car.speed_kph = 5.  # 1.4 m/s: the launch, and a crawl after it
-        car.step(300, accel=0.5)
+        car.step(100, accel=0.5)  # the launch is openpilot's
         self.assertFalse(car.radar_talking)
-        car.speed_kph = 7.
+        car.speed_kph = 1.
         car.step(100, accel=0.5)
         self.assertTrue(car.radar_talking)
         self.assertTrue(car.acc_active)
@@ -1022,8 +1029,12 @@ class RejoinCar(RaceCar):
   """The car after the silenced radar's return: the PCM's cruise on under openpilot's frames, the radar in standby
   and long enough up. The PCM ends its cruise on a frame it takes without ACC_ACTIVE and takes a RES while the last
   frame it took has ACC_SET_ALLOWED. The radar allows a SET only with the PCM's cruise off, and engages with it"""
-  def __init__(self, mode=REJOIN, radar_ready=True, pcm_takes_res=True):
+  def __init__(self, mode=REJOIN, radar_ready=True, pcm_takes_res=True, pcm_ends_itself=True):
+    """pcm_ends_itself False: as on route a9, the PCM keeps its cruise on the radar's standby frames, and ends it 7
+    frames after a CANCEL"""
     super().__init__(mode)
+    self.pcm_ends_itself = pcm_ends_itself
+    self.cancel_at: int | None = None
     self.radar_ready = radar_ready
     self.pcm_takes_res = pcm_takes_res
     self.radar_engaged = False
@@ -1031,7 +1042,7 @@ class RejoinCar(RaceCar):
     self.torque = 0.
     self.acc_at: list[bool] = []  # the PCM's cruise as the car state read it, by frame
     self.step(300, accel=0.5)
-    self.sticky_pcm = True
+    self.sticky_pcm = pcm_ends_itself
     self.CI.CC.hold_silence.radar_up = RADAR_UP_FRAMES
 
   def cc(self, **kw):
@@ -1046,6 +1057,10 @@ class RejoinCar(RaceCar):
       frame = self.frame
       super().step(1, **cc)
       self.acc_at.append(self.radar.obs.stock_cruise_engaged)
+      if self.cancel_at is None and any(f == frame and addr == 0x9d and dat[0] & 0x01 for f, addr, dat, _ in self.sends[-8:]):
+        self.cancel_at = frame + 7
+      if self.cancel_at is not None and frame >= self.cancel_at:
+        self.acc_active, self.cancel_at = False, None
       res = [dat for f, addr, dat, _ in self.sends if f == frame and addr == 0x9d and dat[0] & 0x04]
       if res and self.pcm_takes_res and not self.acc_active and self.pcm_took[-1][1][4] & 0x04:
         self.acc_active = True

@@ -132,11 +132,11 @@ SETTLED_CYCLES = 3         # frames in a row behind the radar's running ones: th
 
 SILENCE_AFTER_FRAMES = 30  # control frames (0.3 s) openpilot has held a standstill before the radar is silenced
 # OWN_CRUISE_MODES, the early silence: the radar is silenced on the way into a stop, before either sends a stop bit,
-# and is back only well under way. With both sending them the body's hold flipped between releasing and idle on
+# and is back once the car rolls again. With both sending them the body's hold flipped between releasing and idle on
 # every frame, from openpilot's stop bits at 0.28 m/s to the silence 0.29 s after the standstill (route a6, three
 # stops of three, 0.42 s each), and whether a hold then latches is down to the EPB frame's place between two radar
-# frames. Hysteresis switching (Liberzon, Switching in Systems and Control, 2003): silenced under
-# EARLY_SILENCE_SPEED, back above EARLY_RETURN_SPEED.
+# frames. Back once the car rolls from that stop. For a stop that never came, hysteresis switching (Liberzon,
+# Switching in Systems and Control, 2003): silenced under EARLY_SILENCE_SPEED, back above EARLY_RETURN_SPEED.
 # HEURISTICS: EARLY_SILENCE_SPEED is above the 0.51 to 0.54 m/s the radar raised its own stop bits at (7 rolling
 # stops of 7) by about as much again; EARLY_RETURN_SPEED is above it and the idle creep's 0.9 m/s. EARLY_SILENCE_ACCEL
 # tells a stop from a crawl: of 33 times an engaged car fell under 1.0 m/s and stood within 6 s the request was under
@@ -154,9 +154,10 @@ RESUME_MAX_PRESSES = 3
 REJOIN_DROP_FRAMES = 30   # control frames (0.3 s) for the PCM's cruise to end once openpilot's frames stop, or the race goes on
 REJOIN_WAIT_FRAMES = 10   # 0.1 s from the cruise's end for the radar's ACC_SET_ALLOWED, then RES whatever it says
 REJOIN_PRESS_FRAMES = 40  # 0.4 s from the cruise's end for the PCM to take the RES: inside the panda's window of 0.5 s
-REJOIN_MIN_SPEED = 2.0    # m/s. HEURISTIC: under the creep openpilot launches at in these modes (2.5 m/s, openpilot
-                          # accel_boost.py TEST_CREEP_SPEED), above EARLY_RETURN_SPEED. It was 3.0: on route a8 the car
-                          # was under that for the whole of one return of three
+# HEURISTIC: REJOIN_MIN_SPEED is under the creep openpilot launches at in these modes (2.5 m/s, openpilot
+# accel_boost.py TEST_CREEP_SPEED), above EARLY_RETURN_SPEED. It was 3.0: on route a8 the car was under that for the
+# whole of one return of three
+REJOIN_MIN_SPEED = 2.0    # m/s
 REJOIN_MIN_ACCEL = -0.3   # m/s^2, the plan's: nothing to brake for while the cruise is off
 REJOIN_MAX_TORQUE = 0.2   # of the steering torque limit: the torque is off for the gap
 
@@ -270,7 +271,8 @@ class HoldSilence:
   def __init__(self):
     self.launch_intent_count = LAUNCH_INTENT_COUNT  # 1 in FIRST_FRAME_MODES
     self.launch_first = False  # LAUNCH_FIRST_MODES: given back once the car rolls, the launch is openpilot's before that
-    self.early = False       # OWN_CRUISE_MODES: silenced on the way into the stop, back above EARLY_RETURN_SPEED
+    self.early = False       # OWN_CRUISE_MODES: silenced on the way into the stop
+    self.stood = False       # the early silence's stop came
     self.state = self.IDLE
     self.held_frames = 0     # openpilot holding at a standstill, in a row
     self.stopped_frames = 0  # of this standstill
@@ -302,7 +304,7 @@ class HoldSilence:
       self.stopped_frames += 1
       self.radar_stop = self.radar_stop or radar_stop
     if not on:
-      self.state, self.held_frames, self.intent = self.IDLE, 0, 0
+      self.state, self.held_frames, self.intent, self.stood = self.IDLE, 0, 0, False
       return
 
     if self.state == self.IDLE:
@@ -320,7 +322,15 @@ class HoldSilence:
       else:
         self.intent = 0
       launch = not self.launch_first and (gas_pressed or self.intent >= self.launch_intent_count)
-      if v_ego >= EARLY_RETURN_SPEED if self.early else (launch or not standstill):
+      if self.early:
+        # back once the car rolls from the stop, as in LAUNCH_FIRST_MODES: the EPS blocks the steering for 3.3 to
+        # 3.5 s from the radar's first frame (14 returns of 14, routes a6 to a9), which at a roll it does anyway.
+        # Given back at EARLY_RETURN_SPEED openpilot disengaged for it (route a9). That speed is only for a stop
+        # that never came
+        self.stood = self.stood or standstill
+        if (self.stood and not standstill) or v_ego >= EARLY_RETURN_SPEED:
+          self.state, self.stood = self.RETURN, False
+      elif launch or not standstill:
         self.state = self.RETURN
     # given back once the release is through, not while a radar just asked to go quiet still talks (route 98: the
     # cruise dropped for 0.55 s). A launch called off is a hold again, behind the radar's frames while it starts up

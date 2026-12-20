@@ -6,9 +6,11 @@ from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.aeb_replay import MOVING_COMBOS, REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
 from opendbc.car.mazda.longcontrol import LAUNCH_INTENT_COUNT, LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
-from opendbc.car.mazda.radar_race import (FIRST_FRAME_MODES, LAUNCH_FIRST_MODES, OFF, OWN_CRUISE_MODES, RADAR_UP_FRAMES, REJOIN,
+from opendbc.car.mazda.radar_race import (EARLY_RETURN_SPEED, EARLY_SILENCE_ACCEL, EARLY_SILENCE_SPEED, WINDOW_GAP_FRAMES, Split,
+                                          crz_info_engaged, crz_info_plain,
+                                          FIRST_FRAME_MODES, LAUNCH_FIRST_MODES, OFF, OWN_CRUISE_MODES, RADAR_UP_FRAMES, REJOIN,
                                           REJOIN_MAX_TORQUE, REJOIN_MIN_ACCEL, REJOIN_MIN_SPEED, RETURN_PAIR, SILENCING_MODES,
-                                          STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence, RaceFrames,
+                                          STANDBY_HOLD, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence, RaceFrames,
                                           Rejoin, crz_info_standby, standby_counter)
 from opendbc.car.mazda.radar_shadow import RadarShadow, crz_info_radar_stop
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
@@ -117,7 +119,12 @@ class CarController(CarControllerBase):
     self.hold_silence = HoldSilence()
     self.auto_resume = AutoResume()
     self.rejoin = Rejoin()
+    self.split = Split()
+    self.window_frames = WINDOW_GAP_FRAMES  # control frames since a split or a rejoin last began
+    self.was_racing = False  # openpilot's frames ran behind the radar's on the last frame
+    self.radar_engaged = False  # the radar's MRCC, as of its last frame
     self.headless_frames = 0  # control frames of a headless cruise
+    self.radar_standby = False
     self.own_cruise_shown = False  # OWN_CRUISE_MODES: the cruise with the radar in standby or silenced, for the cluster
     self.resume_frames = 0
     self.camera_fault_popup = mazdacan.CameraFaultPopup()
@@ -146,7 +153,7 @@ class CarController(CarControllerBase):
       apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last,
                                                       CS.out.steeringTorque, CarControllerParams)
       # developer only (radar_race.py, REJOIN): the panda allows no torque while the PCM's cruise is off
-      if self.rejoin.active and not CS.radar.obs.stock_cruise_engaged:
+      if (self.rejoin.active or self.split.active) and not CS.radar.obs.stock_cruise_engaged:
         apply_torque = 0
 
     if self.CP.openpilotLongitudinalControl:
@@ -234,6 +241,24 @@ class CarController(CarControllerBase):
     # while the stock system brakes for a collision
     race_mode = self.race_test_mode if self.radar_release_requested and not self.radar_probe_enabled else OFF
     radar_starting = race_mode in OWN_CRUISE_MODES and self.hold_silence.radar_up < RADAR_UP_FRAMES  # as of the last frame
+    # STANDBY_HOLD, the split: the radar's MRCC is ended on the way into a stop, the cruise goes on as openpilot's
+    if stock is not None:
+      self.radar_standby = crz_info_standby(stock)  # as of the radar's last frame
+      self.radar_engaged = crz_info_plain(stock) and crz_info_engaged(stock)
+    self.window_frames = min(self.window_frames + 1, WINDOW_GAP_FRAMES)
+    window_free = self.window_frames >= WINDOW_GAP_FRAMES and not self.rejoin.active and not self.split.active
+    split_ready = (self.was_racing and self.race.settled and self.radar_engaged and window_free and not CS.out.standstill and
+                   CS.out.vEgo < EARLY_SILENCE_SPEED and CC.actuators.accel < EARLY_SILENCE_ACCEL and CC.longActive and
+                   not CS.out.gasPressed and not CS.stock_aeb)
+    split_cancel, split_press = self.split.update(race_mode == STANDBY_HOLD and CC.enabled and not CS.out.brakePressed and
+                                                  not CS.cancel_button, split_ready, CS.out.vEgo >= EARLY_RETURN_SPEED,
+                                                  self.radar.obs.stock_cruise_engaged)
+    if split_cancel:
+      self.window_frames = 0
+      can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.CANCEL))
+    elif split_press and self.split.frames % 5 == 0:
+      can_sends.append(mazdacan.create_button_cmd(self.packer, self.CP, CS.crz_btns_counter, Buttons.RESUME))
+    radar_starting = radar_starting or self.split.active  # its MRCC ending there isn't openpilot's cruise ending
     race_on = self.race_engagement.update(race_mode != OFF, CS.out.cruiseState.enabled, CC.enabled, CS.out.brakePressed,
                                           CS.cancel_button, stock, self.radar.alive, radar_starting) and not CS.stock_aeb
     # ended with the radar silenced for a hold: openpilot's own frames there are standby ones at once, whatever the
@@ -244,11 +269,12 @@ class CarController(CarControllerBase):
     self.long_control.launch_intent_count = self.hold_silence.launch_intent_count = 1 if first_frame else LAUNCH_INTENT_COUNT
     self.hold_silence.launch_first = race_mode in LAUNCH_FIRST_MODES
     self.hold_silence.early = race_mode in OWN_CRUISE_MODES
+    self.hold_silence.keep_standby = race_mode == STANDBY_HOLD
     self.radar.fast_release = first_frame
     self.hold_silence.update(silencing and race_on, CS.out.standstill, self.long_control.holding,
                              stock is not None and crz_info_radar_stop(stock), self.radar.alive,
                              self.radar.state == RadarState.STOCK, self.race.settled, CC.actuators.accel, CS.out.gasPressed,
-                             CS.out.vEgo)
+                             CS.out.vEgo, self.radar_standby or self.split.active)
     hold = self.hold_silence
     # STOP_BITS_KEPT: only at the stop the radar is silenced for, at any other its frames, without stop bits, go
     # between openpilot's. STOP_BITS_RADAR_ON: at every stop, that is its test
@@ -265,14 +291,18 @@ class CarController(CarControllerBase):
     frames_on = actions.frames_on or radar_quiet
     racing = race_on and not frames_on
     # developer only (radar_race.py, REJOIN): the race stops until the PCM's cruise has ended and RES began it again
-    rejoin_ready = (self.race.settled and crz_info_standby(stock) and hold.radar_up >= RADAR_UP_FRAMES and not hold.active and
+    rejoin_ready = (window_free and self.race.settled and crz_info_standby(stock) and hold.radar_up >= RADAR_UP_FRAMES and not hold.active and
                     CS.out.vEgo >= REJOIN_MIN_SPEED and CC.longActive and CC.actuators.accel >= REJOIN_MIN_ACCEL and
                     CC.actuators.longControlState != LongCtrlState.stopping and not CS.out.gasPressed and
                     abs(self.apply_torque_last) <= REJOIN_MAX_TORQUE * CarControllerParams.STEER_MAX)
-    rejoin_press = self.rejoin.update(race_mode == REJOIN and racing and CC.enabled and not CS.out.brakePressed and
+    was_rejoining = self.rejoin.active
+    rejoin_press = self.rejoin.update(race_mode in (REJOIN, STANDBY_HOLD) and racing and CC.enabled and not CS.out.brakePressed and
                                       not CS.cancel_button, rejoin_ready, self.radar.alive, self.radar.obs.stock_cruise_engaged, stock)
-    self.radar.bridge_cruise = self.rejoin.active  # the car state reads it
-    racing = racing and not self.rejoin.active
+    if self.rejoin.active and not was_rejoining:
+      self.window_frames = 0
+    self.radar.bridge_cruise = self.rejoin.active or self.split.active  # the car state reads it
+    racing = racing and not self.rejoin.active and not self.split.active
+    self.was_racing = racing
 
     # nobody commands the PCM's cruise: the radar is in standby and openpilot sends nothing behind it
     if (self.radar.obs.stock_cruise_engaged and self.radar.alive and not racing and not frames_on and
@@ -349,7 +379,7 @@ class CarController(CarControllerBase):
       # while a cruise openpilot left goes on, the radar's standby frames are to end that
       standby = None
       idle = not race_on and not race_ended and not CC.enabled
-      if (race_mode in OWN_CRUISE_MODES and (idle or self.rejoin.standby) and self.radar.alive and
+      if (race_mode in OWN_CRUISE_MODES and (idle or self.rejoin.standby or self.split.standby) and self.radar.alive and
           CS.main_on and not CS.out.brakePressed and not CS.stock_aeb):
         standby = standby_counter(stock)
       if standby is not None:

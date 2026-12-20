@@ -5,7 +5,7 @@ from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import BITS_ONLY_FRAMES, PULSE_FRAMES
 from opendbc.car.mazda.radar_race import (EARLY_RETURN_SPEED, EARLY_SILENCE_ACCEL, EARLY_SILENCE_SPEED,
                                           HOLD_SILENCE, LAUNCH_FIRST, OWN_CRUISE, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
-                                          REJOIN, REJOIN_DROP_FRAMES, REJOIN_PRESS_FRAMES, REJOIN_WAIT_FRAMES, Rejoin,
+                                          REJOIN, STANDBY_HOLD, WINDOW_GAP_FRAMES, REJOIN_DROP_FRAMES, REJOIN_PRESS_FRAMES, REJOIN_WAIT_FRAMES, Rejoin,
                                           RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES,
                                           SILENCING_MODES, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence,
                                           RaceFrames)
@@ -1270,3 +1270,116 @@ class TestWayOut(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class SplitCar(RaceCar):
+  """STANDBY_HOLD's car: CANCEL ends the PCM's cruise and the radar's MRCC 7 frames later, the radar allows a SET
+  radar_delay frames after that and engages on a RES from then, and the PCM takes a RES while the last frame it took
+  has ACC_SET_ALLOWED"""
+  def __init__(self, radar_delay=9, pcm_takes_res=True):
+    super().__init__(STANDBY_HOLD)
+    self.radar_delay = radar_delay
+    self.pcm_takes_res = pcm_takes_res
+    self.cancel_at: int | None = None
+    self.ended_at = 0
+    self.torque = 0.
+    self.speed_kph = 20.
+    self.step(300, accel=0.5)
+    self.CI.CC.hold_silence.radar_up = RADAR_UP_FRAMES
+
+  def cc(self, **kw):
+    CC = super().cc(**kw).as_builder()
+    CC.latActive = CC.enabled
+    CC.actuators.torque = self.torque
+    return CC.as_reader()
+
+  def step(self, n=1, **cc):
+    for _ in range(n):
+      frame = self.frame
+      self.radar_set_allowed = not self.acc_active and frame >= self.ended_at + self.radar_delay
+      super().step(1, **cc)
+      btns = [dat[0] for f, addr, dat, _ in self.sends[-8:] if f == frame and addr == 0x9d]
+      if self.cancel_at is None and self.acc_active and any(b & 0x01 for b in btns):
+        self.cancel_at = frame + 7
+      if self.cancel_at is not None and frame >= self.cancel_at:
+        self.acc_active = self.radar_engaged = False
+        self.cancel_at, self.ended_at = None, frame
+      if any(b & 0x04 for b in btns) and not self.acc_active and self.pcm_takes_res and self.pcm_took[-1][1][4] & 0x04:
+        self.acc_active = True
+        self.radar_engaged = self.radar_set_allowed
+    return self.CS
+
+  def into_the_stop(self):
+    self.speed_kph = 3.
+    self.step(100, accel=-1.)
+    self.speed_kph = 0.
+    self.step(500, accel=-0.5, stopping=True)
+
+  def presses(self, bit, since=0):
+    return [f for f, _, dat, _ in self.sent(0x9d, since=since) if dat[0] & bit]
+
+
+class TestStandbyHoldOnTheCar(unittest.TestCase):
+  def test_the_radars_mrcc_is_off_for_the_stop_and_on_again_after(self):
+    car = SplitCar()
+    start = car.frame
+    car.into_the_stop()
+    self.assertTrue(car.acc_active and not car.radar_engaged and car.radar_talking)
+    self.assertEqual([], [dat for _, _, dat, _ in car.sent(0x764) if dat == UDS_PROGRAMMING_SESSION])
+    self.assertEqual(1, len(car.presses(0x01, since=start)))
+    self.assertIn(len(car.presses(0x04, since=start)), (1, 2))
+    stop = [dat for _, _, dat, _ in car.sent(0x21b, bus=0, since=car.frame - 50)]
+    self.assertTrue(stop and all(dat[5] & 0x04 for dat in stop))  # openpilot's STOPPING behind the radar's standby frames
+    # the launch is openpilot's, the radar still in standby
+    car.body_hold = True
+    car.step(100, accel=-0.5, stopping=True)
+    launch = car.frame
+    car.step(100, accel=0.5)
+    car.body_hold = False
+    unlatch = mazdacan.create_crz_info(car.packer, 0, 0, True, True, False, 0., False, True)[1]
+    plain = mazdacan.create_crz_info(car.packer, 0, 0, True, True, False, 0., False, False)[1]
+    bit = next((i, a ^ b) for i, (a, b) in enumerate(zip(unlatch[:7], plain[:7], strict=True)) if a ^ b)
+    self.assertTrue(any(dat[bit[0]] & bit[1] for _, _, dat, _ in car.sent(0x21b, bus=0, since=launch)))
+    self.assertFalse(car.radar_engaged)
+    # under way: the rejoin, no sooner than the panda's lockout after the split
+    car.speed_kph = 10.
+    car.step(WINDOW_GAP_FRAMES, accel=0.5)
+    self.assertTrue(car.acc_active and car.radar_engaged and car.radar_talking)
+    again = car.presses(0x01, since=launch)
+    self.assertEqual(1, len(again))
+    self.assertGreaterEqual(again[0] - car.presses(0x01, since=start)[0], WINDOW_GAP_FRAMES)
+    self.assertTrue(all(car.enabled[start:]))
+    # and the next stop is split again
+    car.speed_kph = 20.
+    car.step(WINDOW_GAP_FRAMES, accel=0.5)
+    nxt = car.frame
+    car.into_the_stop()
+    self.assertTrue(car.acc_active and not car.radar_engaged and car.radar_talking)
+    self.assertEqual(1, len(car.presses(0x01, since=nxt)))
+    self.assertTrue(all(car.enabled[start:]))
+
+  def test_a_radar_that_took_the_res_is_silenced_for_the_stop(self):
+    car = SplitCar(radar_delay=1)
+    start = car.frame
+    car.into_the_stop()
+    self.assertTrue(car.acc_active)
+    self.assertFalse(car.radar_talking)
+    self.assertTrue(all(car.enabled[start:]))
+
+  def test_a_pcm_that_takes_no_res_leaves_no_cruise(self):
+    car = SplitCar(pcm_takes_res=False)
+    start = car.frame
+    car.speed_kph = 3.
+    car.step(200, accel=-1.)
+    self.assertFalse(car.acc_active)
+    self.assertFalse(car.enabled[-1])
+    self.assertLessEqual(len(car.presses(0x04, since=start)), 2)
+    self.assertEqual(1, len(car.presses(0x01, since=start)))
+
+  def test_a_stop_within_the_panda_lockout_is_silenced(self):
+    car = SplitCar()
+    car.CI.CC.window_frames = 0
+    car.into_the_stop()
+    self.assertEqual([], car.presses(0x01))
+    self.assertFalse(car.radar_talking)
+    self.assertTrue(car.acc_active)

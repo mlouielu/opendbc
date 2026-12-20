@@ -46,8 +46,10 @@ OWN_CRUISE (7)  LAUNCH_FIRST, and the cruise over a radar in standby is openpilo
   indicator white, 4.07 s). And for the first 11.85 to 17.95 s after its return (13 returns, routes 9a to a2) its
   standby CRZ_INFO has no ACC_SET_ALLOWED: with it clear RES did nothing in 8 of 8 presses, with it set it engaged
   in 10 of 10 (routes 9d, a2). Two frames more behind the radar's, on bus 0:
-  - engaged, behind a radar frame that isn't: openpilot's CRZ_CTRL, as it sends with the radar silenced. CRZ_CTRL
-    has no counter, so whoever draws the indicator sees both. UNTESTED: green, white or a flicker
+  - engaged, with the radar's frames in standby: the orange steering wheel on the cluster, from CAM_LANEINFO
+    (mazdacan.py, OWN_CRUISE_WHEEL), where openpilot's is the only copy on bus 0. Not a CRZ_CTRL of openpilot's
+    behind the radar's: CRZ_CTRL has no counter, the cluster showed both, the set indicator and the distance bars
+    flickering (routes a4, a5). The set indicator stays white
   - not engaged, behind a radar standby frame without ACC_SET_ALLOWED: openpilot's own standby frame, with it
     whenever main is on and the brake is up, as with the radar silenced. The counter is one further, so the PCM
     takes openpilot's and the radar's are repeats. On the road (route a4): the PCM engaged on it 4.7 and 9.2 s
@@ -121,7 +123,7 @@ SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, OWN_
 # the stop is let go on the plan's first frame asking to go
 FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE, REJOIN)
 LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE, REJOIN)  # the launch is openpilot's with the radar still silent
-OWN_CRUISE_MODES = (OWN_CRUISE, REJOIN)  # openpilot's CRZ_CTRL and standby frames behind a radar in standby
+OWN_CRUISE_MODES = (OWN_CRUISE, REJOIN)  # the orange wheel and openpilot's standby frames over a radar in standby
 
 STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0
 POWER_ON_FRAMES = 13       # the radar's status 0x03 frames after a restart, counter 0

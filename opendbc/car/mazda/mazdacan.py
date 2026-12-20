@@ -68,11 +68,21 @@ def create_steering_control(packer, CP, frame, apply_torque, lkas, ldw_vibration
   return packer.make_can_msg("CAM_LKAS", 0, values)
 
 
-def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool):
+# developer only (radar_race.py, OWN_CRUISE): CAM_LANEINFO bits 27-26 (TJA_TRANSITION in the DBC), which the camera
+# sets to 2 or 3 only while openpilot steers (2,000 s of 2,000 s with latActive and the PCM's cruise, routes 9f to a5)
+# and the cluster shows as the orange steering wheel (the driver's account: it appeared once openpilot sent the
+# camera's msg whole, the bits were 0 in openpilot's copy before, route 7c). The radar doesn't relay them, so on bus 0
+# openpilot's copy is the only one. Which of 2 and 3 is which on the cluster isn't known: 2 is the one seen at low speed
+OWN_CRUISE_WHEEL = 2
+
+
+def create_alert_command(packer, cam_msg: dict, ldw: bool, steer_required: bool, own_cruise: bool = False):
   # the camera's msg as it sent it, which the panda keeps from the car: the cluster reads its LAS fault (LAS_FAULT),
   # blinded state (CAMERA_BLINDED and bits 52-55), lane departure warning (LDW_WARN_LL / LDW_WARN_RL with the LDWS
   # buzzer, HANDS_ON_STEER_WARN) and the bits not yet understood too. openpilot only adds its steer required ones
   values = dict(cam_msg)
+  if own_cruise and not values["TJA_TRANSITION"]:
+    values["TJA_TRANSITION"] = OWN_CRUISE_WHEEL
   if steer_required:
     # what the camera does with these, 2022 CX-5 (commaCarSegments and the car's own drives): HANDS_WARN_3_BITS is 5 in
     # 7 logs for ~1.6 s at 48-116 km/h; HANDS_ON_STEER_WARN_2 never set. Neither is confirmed as a steering warning on

@@ -809,27 +809,32 @@ class TestOwnCruise(unittest.TestCase):
     car.radar_set_allowed = set_allowed
     return car
 
-  def test_crz_ctrl_behind_a_radar_in_standby(self):
+  def wheel(self, car, since=0):
+    """CAM_LANEINFO bits 27-26 in openpilot's copies"""
+    return [dat[3] >> 2 & 0x3 for _, _, dat, _ in car.sent(0x440, bus=0, since=since)]
+
+  def test_the_orange_wheel_over_a_radar_in_standby(self):
     car = RaceCar(OWN_CRUISE)
     car.speed_kph = 60.
     car.radar_engaged = False  # the PCM's cruise is engaged, the radar's isn't
     car.step(400, accel=0.5)
-    ctrl = car.sent(0x21c, bus=0)
-    self.assertGreater(len(ctrl), 150)
-    self.assertEqual(len(car.sent(0x21b, bus=0)), len(ctrl))
-    self.assertTrue(all(dat[0] & 0x08 for _, _, dat, _ in ctrl))  # CRZ_ACTIVE
-    self.assertEqual([], car.sent(0x21c, bus=2))
+    self.assertEqual({2}, set(self.wheel(car, since=100)))
+    self.assertEqual([], car.sent(0x21c))  # no CRZ_CTRL beside the radar's: the cluster shows both
+    car.brake = True
+    car.step(100, accel=0.5)
+    self.assertEqual(0, self.wheel(car)[-1])
 
-  def test_none_behind_an_engaged_radar_nor_in_launch_first(self):
+  def test_none_over_an_engaged_radar_nor_in_launch_first(self):
     car = RaceCar(OWN_CRUISE)
     car.speed_kph = 60.
     car.step(400, accel=0.5)
     self.assertGreater(len(car.sent(0x21b, bus=0)), 150)
-    self.assertEqual([], car.sent(0x21c))
+    self.assertEqual({0}, set(self.wheel(car)))
     car = RaceCar(LAUNCH_FIRST)
     car.speed_kph = 60.
     car.radar_engaged = False
     car.step(400, accel=0.5)
+    self.assertEqual({0}, set(self.wheel(car)))
     self.assertEqual([], car.sent(0x21c))
 
   def test_own_standby_frame_while_the_radar_takes_no_set(self):
@@ -869,7 +874,7 @@ class TestOwnCruise(unittest.TestCase):
     frames = [f for f, _, radar in car.pcm_took if not radar]
     self.assertLessEqual(max(b - a for a, b in zip(frames, frames[1:], strict=False)), 4)
     self.assertEqual([], car.took_radars(since=frames[0] + 1))
-    self.assertTrue(car.sent(0x21c, bus=0, since=start + 10))
+    self.assertEqual(2, self.wheel(car)[-1])
 
   def test_a_starting_radar_that_ends_its_cruise_doesnt_end_openpilots(self):
     # route a4: engaged for a frame behind the PCM, then standby again
@@ -997,7 +1002,7 @@ class TestRejoinOnTheCar(unittest.TestCase):
     self.assertLess(on_again - off[0], REJOIN_WAIT_FRAMES + 10)
     self.assertTrue(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
     self.assertAlmostEqual(4096 + 512, accel_raw(car.sent(0x21b, bus=0)[-1][2]), delta=1)
-    self.assertEqual([], car.sent(0x21c, since=on_again + 10))  # the radar's own CRZ_CTRL is right again
+    self.assertEqual(0, car.sent(0x440, bus=0)[-1][2][3] >> 2 & 0x3)  # the radar's own CRZ_CTRL is right again
 
   def test_only_once(self):
     car = RejoinCar(radar_ready=False)  # it doesn't join: still in standby after
@@ -1018,7 +1023,7 @@ class TestRejoinOnTheCar(unittest.TestCase):
     standby = [f for f, _, dat, _ in car.sent(0x21b, bus=0, since=start) if not dat[4] & 0x02]
     self.assertTrue(standby)
     self.assertTrue(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
-    self.assertTrue(car.sent(0x21c, bus=0, since=car.frame - 4))
+    self.assertEqual(2, car.sent(0x440, bus=0)[-1][2][3] >> 2 & 0x3)
 
   def test_a_res_the_pcm_doesnt_take_is_a_disengagement(self):
     car = RejoinCar(pcm_takes_res=False)

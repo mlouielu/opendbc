@@ -108,6 +108,7 @@ class CarController(CarControllerBase):
     self.hold_silence = HoldSilence()
     self.auto_resume = AutoResume()
     self.rejoin = Rejoin()
+    self.own_cruise_shown = False  # OWN_CRUISE_MODES: the cruise over a radar in standby, for the cluster
     self.resume_frames = 0
     self.camera_fault_popup = mazdacan.CameraFaultPopup()
 
@@ -186,7 +187,7 @@ class CarController(CarControllerBase):
     # send HUD alerts
     if self.frame % 50 == 0:
       ldw = CC.hudControl.visualAlert == VisualAlert.ldw
-      addr, dat, bus = mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required)
+      addr, dat, bus = mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required, self.own_cruise_shown)
       can_sends.append((addr, self.crz_ctrl_replay.cam_laneinfo(dat), bus))  # developer only, off by default
 
     # send steering command
@@ -316,13 +317,11 @@ class CarController(CarControllerBase):
                                                   cmd.stopping, cmd.resume_unlatching)
           can_sends.append((addr, dat, 0))
         self.crz_info_counter = (counters[-1] + 1) % 16  # of openpilot's next own frame, should the radar go quiet
-        # OWN_CRUISE: the radar in standby says the cruise is off, openpilot's CRZ_CTRL behind it for the cluster
-        if race_mode in OWN_CRUISE_MODES and crz_info_standby(stock):
-          addr, dat, _ = mazdacan.create_crz_ctrl(self.packer, 0, True, CS.main_on, cmd.body_holding,
-                                                  CC.hudControl.leadDistanceBars, self.lead_distance,
-                                                  self.camera_fault_popup.update(CS.cam_laneinfo), steer_required,
-                                                  CS.sbs_off)
-          can_sends.append((addr, dat, 0))
+        # OWN_CRUISE: the radar in standby says the cruise is off, and a CRZ_CTRL of openpilot's behind it only makes
+        # the cluster flicker (routes a4, a5). The orange steering wheel instead, in CAM_LANEINFO
+        self.own_cruise_shown = race_mode in OWN_CRUISE_MODES and crz_info_standby(stock)
+      elif stock is not None or not racing:
+        self.own_cruise_shown = False
       # OWN_CRUISE: nothing engaged and the radar takes no SET: openpilot's standby frame, which does, behind it. Not
       # while a cruise openpilot left goes on, the radar's standby frames are to end that
       standby = None
@@ -363,6 +362,7 @@ class CarController(CarControllerBase):
       return can_sends
 
     self.shadow.stop()  # openpilot sends the radar's msgs itself: nothing to copy
+    self.own_cruise_shown = False
     self.race.reset()
     self.auto_resume.reset()
     self.resume_frames = 0

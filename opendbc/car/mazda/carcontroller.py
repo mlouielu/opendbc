@@ -230,15 +230,18 @@ class CarController(CarControllerBase):
     first_frame = race_mode in FIRST_FRAME_MODES
     self.long_control.launch_intent_count = self.hold_silence.launch_intent_count = 1 if first_frame else LAUNCH_INTENT_COUNT
     self.hold_silence.launch_first = race_mode in LAUNCH_FIRST_MODES
+    self.hold_silence.early = race_mode in OWN_CRUISE_MODES
     self.radar.fast_release = first_frame
     self.hold_silence.update(silencing and race_on, CS.out.standstill, self.long_control.holding,
                              stock is not None and crz_info_radar_stop(stock), self.radar.alive,
-                             self.radar.state == RadarState.STOCK, self.race.settled, CC.actuators.accel, CS.out.gasPressed)
+                             self.radar.state == RadarState.STOCK, self.race.settled, CC.actuators.accel, CS.out.gasPressed,
+                             CS.out.vEgo)
     hold = self.hold_silence
     # STOP_BITS_KEPT: only at the stop the radar is silenced for, at any other its frames, without stop bits, go
     # between openpilot's. STOP_BITS_RADAR_ON: at every stop, that is its test
     self.long_control.keep_stop_bits = race_on and (race_mode == STOP_BITS_RADAR_ON or (race_mode == STOP_BITS_KEPT and hold.want_silence))
     self.radar.allow_engaged = hold.active  # the car state reads it too
+    self.radar.allow_rolling = hold.active and hold.early
     release = self.radar_release_requested and not self.handback_waits_on_cruise(CS)
     actions = self.radar.step(release and not hold.want_silence, self.moving_takeover_max_kph)
     if actions.uds is not None:

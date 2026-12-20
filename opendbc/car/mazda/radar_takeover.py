@@ -167,6 +167,7 @@ class RadarTakeover:
     # developer only, set by the car controller (radar_race.py, HOLD_SILENCE): the radar may be silenced, parked,
     # with cruise engaged, and the car state keeps that cruise as openpilot's while the radar goes and returns
     self.allow_engaged = False
+    self.allow_rolling = False  # developer only (radar_race.py, the early silence): allow_engaged while the car rolls too
     # developer only, set by the car controller (radar_race.py): the first default session request of a release goes
     # out UDS_MIN_GAP_FRAMES after the last tester present, not a whole period after. Its repeats keep the period
     self.fast_release = False
@@ -258,7 +259,7 @@ class RadarTakeover:
     # what must keep holding while a request is in flight
     parked = self.obs.standstill
     if self.allow_engaged:
-      return self.camera.settled and self.bus_healthy and parked
+      return self.camera.settled and self.bus_healthy and (parked or self.allow_rolling)
     return self.camera.settled and self.bus_healthy and not self.stock_cruise_engaged and (parked or self._moving_allowed(max_speed_kph))
 
   def _enter(self, state: RadarState) -> None:

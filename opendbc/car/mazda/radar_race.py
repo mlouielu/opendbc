@@ -131,6 +131,20 @@ RETURN_PAIR = (1, 0)       # counters of openpilot's own frames on bus 0 while t
 SETTLED_CYCLES = 3         # frames in a row behind the radar's running ones: the race is on again
 
 SILENCE_AFTER_FRAMES = 30  # control frames (0.3 s) openpilot has held a standstill before the radar is silenced
+# OWN_CRUISE_MODES, the early silence: the radar is silenced on the way into a stop, before either sends a stop bit,
+# and is back only well under way. With both sending them the body's hold flipped between releasing and idle on
+# every frame, from openpilot's stop bits at 0.28 m/s to the silence 0.29 s after the standstill (route a6, three
+# stops of three, 0.42 s each), and whether a hold then latches is down to the EPB frame's place between two radar
+# frames. Hysteresis switching (Liberzon, Switching in Systems and Control, 2003): silenced under
+# EARLY_SILENCE_SPEED, back above EARLY_RETURN_SPEED.
+# HEURISTICS: EARLY_SILENCE_SPEED is above the 0.51 to 0.54 m/s the radar raised its own stop bits at (7 rolling
+# stops of 7) by about as much again; EARLY_RETURN_SPEED is above it and the idle creep's 0.9 m/s. EARLY_SILENCE_ACCEL
+# tells a stop from a crawl: of 33 times an engaged car fell under 1.0 m/s and stood within 6 s the request was under
+# it at 32 (routes 98 to a6, -0.27 to -1.50; the one at 0.00), of 12 it didn't stand at 4 (-0.44 to -1.30).
+# UNTESTED: a radar silenced while the car rolls, all 13 silences measured were at a standstill
+EARLY_SILENCE_SPEED = 1.0   # m/s
+EARLY_RETURN_SPEED = 1.75   # m/s
+EARLY_SILENCE_ACCEL = -0.25  # m/s^2
 RADAR_UP_FRAMES = 1500     # control frames (15 s) the radar has talked since its restart before it is silenced
 
 RESUME_PRESS_FRAMES = 30   # 0.3 s of RES, the driver's presses are 0.13 to 0.19 s
@@ -254,6 +268,7 @@ class HoldSilence:
   def __init__(self):
     self.launch_intent_count = LAUNCH_INTENT_COUNT  # 1 in FIRST_FRAME_MODES
     self.launch_first = False  # LAUNCH_FIRST_MODES: given back once the car rolls, the launch is openpilot's before that
+    self.early = False       # OWN_CRUISE_MODES: silenced on the way into the stop, back above EARLY_RETURN_SPEED
     self.state = self.IDLE
     self.held_frames = 0     # openpilot holding at a standstill, in a row
     self.stopped_frames = 0  # of this standstill
@@ -274,7 +289,7 @@ class HoldSilence:
     return self.state == self.RETURN
 
   def update(self, on: bool, standstill: bool, holding: bool, radar_stop: bool, radar_alive: bool, radar_stock: bool,
-             race_settled: bool, plan: float, gas_pressed: bool) -> None:
+             race_settled: bool, plan: float, gas_pressed: bool, v_ego: float = 0.) -> None:
     """Every control frame. on: the test runs and openpilot is engaged. holding: openpilot's long control holds the
     stop. radar_stop: the radar's frame of this control frame has a stop bit. radar_stock: no takeover or release of
     the radar is under way (radar_takeover.py, STOCK). plan: the acceleration asked for"""
@@ -292,7 +307,8 @@ class HoldSilence:
       self.held_frames = self.held_frames + 1 if (standstill and holding) else 0
       # not a radar still starting up: silenced again 0.36 s after its return it came back with its faults set for
       # the rest of the drive (route 98)
-      if self.held_frames >= SILENCE_AFTER_FRAMES and self.radar_up >= RADAR_UP_FRAMES and not self.radar_stop:
+      stop_ahead = self.early and v_ego < EARLY_SILENCE_SPEED and plan < EARLY_SILENCE_ACCEL and not gas_pressed
+      if (self.held_frames >= SILENCE_AFTER_FRAMES or stop_ahead) and self.radar_up >= RADAR_UP_FRAMES and not self.radar_stop:
         self.state, self.intent = self.SILENCE, 0
     elif self.state == self.SILENCE:
       # the launch is held back from long control while the radar is away, so its release is counted here
@@ -302,7 +318,7 @@ class HoldSilence:
       else:
         self.intent = 0
       launch = not self.launch_first and (gas_pressed or self.intent >= self.launch_intent_count)
-      if launch or not standstill:
+      if v_ego >= EARLY_RETURN_SPEED if self.early else (launch or not standstill):
         self.state = self.RETURN
     # given back once the release is through, not while a radar just asked to go quiet still talks (route 98: the
     # cruise dropped for 0.55 s). A launch called off is a hold again, behind the radar's frames while it starts up

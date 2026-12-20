@@ -3,7 +3,8 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import BITS_ONLY_FRAMES, PULSE_FRAMES
-from opendbc.car.mazda.radar_race import (HOLD_SILENCE, LAUNCH_FIRST, OWN_CRUISE, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
+from opendbc.car.mazda.radar_race import (EARLY_RETURN_SPEED, EARLY_SILENCE_ACCEL, EARLY_SILENCE_SPEED,
+                                          HOLD_SILENCE, LAUNCH_FIRST, OWN_CRUISE, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
                                           REJOIN, REJOIN_DROP_FRAMES, REJOIN_PRESS_FRAMES, REJOIN_WAIT_FRAMES, Rejoin,
                                           RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES,
                                           SILENCING_MODES, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence,
@@ -137,6 +138,43 @@ class TestHoldSilence(unittest.TestCase):
     self.hold(h, SILENCE_AFTER_FRAMES)
     self.assertTrue(h.want_silence)
     return h
+
+  def rolling(self, h, n=1, **kw):
+    self.hold(h, n, **{"standstill": False, "holding": False, **kw})
+
+  def test_early_silenced_on_the_way_into_a_stop(self):
+    for early in (True, False):
+      h = self.driving()
+      h.early = early
+      self.rolling(h, 50, v_ego=EARLY_SILENCE_SPEED, plan=-1.)  # not yet
+      self.rolling(h, 50, v_ego=EARLY_SILENCE_SPEED - 0.1, plan=EARLY_SILENCE_ACCEL)  # a crawl, no stop
+      self.rolling(h, 50, v_ego=EARLY_SILENCE_SPEED - 0.1, plan=-1., gas_pressed=True)
+      self.assertFalse(h.active)
+      self.rolling(h, v_ego=EARLY_SILENCE_SPEED - 0.1, plan=-1.)
+      self.assertEqual(early, h.want_silence)
+
+  def test_early_not_a_radar_starting_up(self):
+    h = HoldSilence()
+    h.early = True
+    self.rolling(h, RADAR_UP_FRAMES - 1, v_ego=5.)
+    self.rolling(h, v_ego=0.5, plan=-1., radar_alive=False)
+    self.rolling(h, 100, v_ego=0.5, plan=-1.)
+    self.assertFalse(h.active)
+
+  def test_early_back_only_above_the_return_speed(self):
+    h = self.driving()
+    h.early = True
+    self.rolling(h, v_ego=0.9, plan=-1.)
+    self.assertTrue(h.want_silence)
+    self.hold(h, 500, radar_alive=False)  # the stop
+    self.hold(h, 100, radar_alive=False, plan=1.)  # the launch is openpilot's
+    self.rolling(h, 100, radar_alive=False, plan=1., v_ego=EARLY_RETURN_SPEED - 0.05)
+    self.rolling(h, 100, radar_alive=False, plan=-1., v_ego=0.4)  # and a stop again
+    self.assertTrue(h.want_silence)
+    self.rolling(h, radar_alive=False, plan=1., v_ego=EARLY_RETURN_SPEED)
+    self.assertTrue(h.returning)
+    self.rolling(h, 5, plan=1., v_ego=2.)
+    self.assertFalse(h.active)
 
   def test_silenced_once_openpilot_has_held_a_standstill(self):
     h = self.driving()
@@ -823,6 +861,26 @@ class TestOwnCruise(unittest.TestCase):
     car.brake = True
     car.step(100, accel=0.5)
     self.assertEqual(0, self.wheel(car)[-1])
+
+  def test_silenced_on_the_way_into_the_stop_and_back_well_under_way(self):
+    for mode, early in ((OWN_CRUISE, True), (REJOIN, True), (LAUNCH_FIRST, False)):
+      with self.subTest(mode=mode):
+        car = RaceCar(mode).radar_long_up()
+        car.speed_kph = 3.  # 0.83 m/s, braking for the stop
+        car.step(100, accel=-1.)
+        self.assertEqual(early, not car.radar_talking)
+        self.assertTrue(car.sent(0x21b, bus=0, since=car.frame - 4) and car.acc_active)  # openpilot's alone, when early
+        if not early:
+          continue
+        car.speed_kph = 0.
+        car.step(500, accel=-0.5, stopping=True)
+        car.speed_kph = 5.  # 1.4 m/s: the launch, and a crawl after it
+        car.step(300, accel=0.5)
+        self.assertFalse(car.radar_talking)
+        car.speed_kph = 7.
+        car.step(100, accel=0.5)
+        self.assertTrue(car.radar_talking)
+        self.assertTrue(car.acc_active)
 
   def test_none_over_an_engaged_radar_nor_in_launch_first(self):
     car = RaceCar(OWN_CRUISE)

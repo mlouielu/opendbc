@@ -108,7 +108,7 @@ class CarController(CarControllerBase):
     self.hold_silence = HoldSilence()
     self.auto_resume = AutoResume()
     self.rejoin = Rejoin()
-    self.own_cruise_shown = False  # OWN_CRUISE_MODES: the cruise over a radar in standby, for the cluster
+    self.own_cruise_shown = False  # OWN_CRUISE_MODES: the cruise with the radar in standby or silenced, for the cluster
     self.resume_frames = 0
     self.camera_fault_popup = mazdacan.CameraFaultPopup()
 
@@ -365,7 +365,9 @@ class CarController(CarControllerBase):
       return can_sends
 
     self.shadow.stop()  # openpilot sends the radar's msgs itself: nothing to copy
-    self.own_cruise_shown = False
+    # OWN_CRUISE: the orange wheel through the silenced hold too. The camera drops it standing (route a6: gone under
+    # 1.1 km/h at each of three stops, back 3.5 to 4.2 s after the launch), so it went out for the hold
+    self.own_cruise_shown = race_mode in OWN_CRUISE_MODES and engaged
     self.race.reset()
     self.auto_resume.reset()
     self.resume_frames = 0

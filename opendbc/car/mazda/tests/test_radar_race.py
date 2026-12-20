@@ -882,6 +882,15 @@ class TestOwnCruise(unittest.TestCase):
         self.assertTrue(car.radar_talking)
         self.assertTrue(car.acc_active)
 
+  def test_the_orange_wheel_through_a_silenced_hold(self):
+    for mode, wheel in ((OWN_CRUISE, 2), (LAUNCH_FIRST, 0)):
+      with self.subTest(mode=mode):
+        car = RaceCar(mode).radar_long_up()
+        car.speed_kph = 0.
+        car.step(600, accel=-0.5, stopping=True)
+        self.assertFalse(car.radar_talking)
+        self.assertEqual({wheel}, set(self.wheel(car, since=car.frame - 150)))
+
   def test_none_over_an_engaged_radar_nor_in_launch_first(self):
     car = RaceCar(OWN_CRUISE)
     car.speed_kph = 60.

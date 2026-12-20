@@ -6,8 +6,9 @@ from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.aeb_replay import MOVING_COMBOS, REPLAY_MAX_SPEED, AebReplay, CrzCtrlReplay
 from opendbc.car.mazda.longcontrol import LAUNCH_INTENT_COUNT, LongControl
 from opendbc.car.mazda.radar_probe import CRZ_INFO_ADDR, PROBE_MIN_SPEED, RadarProbe
-from opendbc.car.mazda.radar_race import (FIRST_FRAME_MODES, LAUNCH_FIRST_MODES, OFF, RETURN_PAIR, SILENCING_MODES, STOP_BITS_KEPT,
-                                          STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence, RaceFrames)
+from opendbc.car.mazda.radar_race import (FIRST_FRAME_MODES, LAUNCH_FIRST_MODES, OFF, OWN_CRUISE, RETURN_PAIR, SILENCING_MODES,
+                                          STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence, RaceFrames,
+                                          crz_info_standby, standby_counter)
 from opendbc.car.mazda.radar_shadow import RadarShadow, crz_info_radar_stop
 from opendbc.car.mazda.radar_takeover import RADAR_UDS_ADDR, RadarState, RadarTakeover
 from opendbc.car.mazda.stop_interleave import StopInterleave
@@ -72,7 +73,8 @@ class CarController(CarControllerBase):
     #   of the radar's frames, 2 that and the radar silenced for the holds openpilot makes, 3 that with the launch on
     #   the plan's first frame and a quicker release, 4 that with the launch before the radar's return, 5 that with
     #   the stop bits kept on a hold the body has latched, 6 as 1 with those kept and the launch on the plan's first
-    #   frame, the radar never silenced (radar_race.py). 0 is off
+    #   frame, the radar never silenced, 7 as 4 with openpilot's CRZ_CTRL and standby frames behind a radar in standby
+    #   (radar_race.py). 0 is off
     self.moving_takeover_max_kph = 0.
     self.radar_release_requested = False
     self.lead_distance_level: int | None = None
@@ -299,6 +301,23 @@ class CarController(CarControllerBase):
                                                   cmd.stopping, cmd.resume_unlatching)
           can_sends.append((addr, dat, 0))
         self.crz_info_counter = (counters[-1] + 1) % 16  # of openpilot's next own frame, should the radar go quiet
+        # OWN_CRUISE: the radar in standby says the cruise is off, openpilot's CRZ_CTRL behind it for the cluster
+        if race_mode == OWN_CRUISE and crz_info_standby(stock):
+          addr, dat, _ = mazdacan.create_crz_ctrl(self.packer, 0, True, CS.main_on, cmd.body_holding,
+                                                  CC.hudControl.leadDistanceBars, self.lead_distance,
+                                                  self.camera_fault_popup.update(CS.cam_laneinfo), steer_required,
+                                                  CS.sbs_off)
+          can_sends.append((addr, dat, 0))
+      # OWN_CRUISE: nothing engaged and the radar takes no SET: openpilot's standby frame, which does, behind it. Not
+      # while a cruise openpilot left goes on, the radar's standby frames are to end that
+      standby = None
+      if (race_mode == OWN_CRUISE and not race_on and not race_ended and not CC.enabled and self.radar.alive and
+          CS.main_on and not CS.out.brakePressed and not CS.stock_aeb):
+        standby = standby_counter(stock)
+      if standby is not None:
+        addr, dat, _ = mazdacan.create_crz_info(self.packer, 0, standby, False, CS.main_on, False, 0., False, False)
+        can_sends.append((addr, dat, 0))
+        self.crz_info_counter = (standby + 1) % 16
       if racing:
         self.accel = self.race.limit(cmd.accel)
       resume = self.auto_resume.update(silencing and racing and self.race.settled and

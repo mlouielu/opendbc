@@ -40,6 +40,18 @@ STOP_BITS_RADAR_ON (6)  RACE with the stop bits kept and upstream's launch decis
   stop bits on route 9a, the hold that clicked, and one that slid). This adds that the bits and the stopping command
   stay if the body latches all the same, at any stop openpilot holds, with STOP_BITS_KEPT's release, and that the
   stop is let go on the plan's first frame asking to go.
+OWN_CRUISE (7)  LAUNCH_FIRST, and the cruise over a radar in standby is openpilot's on the cluster and at the next
+  SET as well. The restarted radar stays in standby while the PCM's cruise goes on under openpilot's frames, and
+  says so: its CRZ_CTRL has CRZ_ACTIVE clear from its return until that cruise ends (route a2: the cluster's
+  indicator white, 4.07 s). And for the first 11.85 to 17.95 s after its return (13 returns, routes 9a to a2) its
+  standby CRZ_INFO has no ACC_SET_ALLOWED: with it clear RES did nothing in 8 of 8 presses, with it set it engaged
+  in 10 of 10 (routes 9d, a2). Two frames more behind the radar's, on bus 0:
+  - engaged, behind a radar frame that isn't: openpilot's CRZ_CTRL, as it sends with the radar silenced. CRZ_CTRL
+    has no counter, so whoever draws the indicator sees both. UNTESTED: green, white or a flicker
+  - not engaged, behind a radar standby frame without ACC_SET_ALLOWED: openpilot's own standby frame, with it
+    whenever main is on and the brake is up, as with the radar silenced. The counter is one further, so the PCM
+    takes openpilot's and the radar's are repeats. UNTESTED: whether what takes the SET reads the PCM's choice or
+    every frame, as what decides the hold does
 
 From the plan's first frame asking to go to the unlatch pulse, at a body-held stop (the simulated car of
 tests/test_radar_race.py, TestLaunchOrder, with the radar's restart as logged, below): HOLD_SILENCE 0.57 to 1.28 s
@@ -86,11 +98,11 @@ from opendbc.car.mazda.longcontrol import (LAUNCH_INTENT_COUNT, RELEASE_EARLY_AC
                                            RELEASE_FAST_WEIGHT)
 from opendbc.car.mazda.radar_shadow import BRAKE_PRIORITY_OFF, BRAKE_PRIORITY_ON, crz_info_accel
 
-OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON = range(7)
-SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT)
+OFF, RACE, HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE = range(8)
+SILENCING_MODES = (HOLD_SILENCE, RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE)
 # the stop is let go on the plan's first frame asking to go
-FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON)
-LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT)  # the launch is openpilot's with the radar still silent
+FIRST_FRAME_MODES = (RADAR_FIRST, LAUNCH_FIRST, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, OWN_CRUISE)
+LAUNCH_FIRST_MODES = (LAUNCH_FIRST, STOP_BITS_KEPT, OWN_CRUISE)  # the launch is openpilot's with the radar still silent
 
 STATUS_NORMAL, STATUS_POWER_ON = 0x01, 0x03  # ERROR_STATUS, byte 0
 POWER_ON_FRAMES = 13       # the radar's status 0x03 frames after a restart, counter 0
@@ -118,6 +130,19 @@ def crz_info_set_allowed(dat: bytes) -> bool:
 def crz_info_plain(dat: bytes) -> bool:
   """The radar's frame of plain cruise, engaged or standby: status 0x01 without bit 44 or bit 53"""
   return dat[0] == STATUS_NORMAL and not dat[5] & 0x10 and not dat[6] & 0x20
+
+
+def crz_info_standby(dat: bytes | None) -> bool:
+  """The radar's running frame of plain cruise, not engaged"""
+  return dat is not None and len(dat) == 8 and crz_info_plain(dat) and not crz_info_engaged(dat)
+
+
+def standby_counter(stock_frame: bytes | None) -> int | None:
+  """OWN_CRUISE: the counter of openpilot's standby frame behind the radar's of this control frame. Only behind a
+  standby frame that withholds ACC_SET_ALLOWED: one with it needs nothing behind it"""
+  if not crz_info_standby(stock_frame) or crz_info_set_allowed(stock_frame):
+    return None
+  return ((stock_frame[6] & 0x0F) + 1) % 16
 
 
 class Engagement:

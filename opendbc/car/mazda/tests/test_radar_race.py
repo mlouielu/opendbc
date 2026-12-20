@@ -3,7 +3,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car.mazda import mazdacan
 from opendbc.car.mazda.longcontrol import BITS_ONLY_FRAMES, PULSE_FRAMES
-from opendbc.car.mazda.radar_race import (HOLD_SILENCE, LAUNCH_FIRST, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
+from opendbc.car.mazda.radar_race import (HOLD_SILENCE, LAUNCH_FIRST, OWN_CRUISE, POWER_ON_FRAMES, RACE, RADAR_FIRST, RADAR_UP_FRAMES,
                                           RESUME_MAX_PRESSES, RESUME_PRESS_FRAMES, RESUME_RETRY_FRAMES, SILENCE_AFTER_FRAMES,
                                           SILENCING_MODES, STOP_BITS_KEPT, STOP_BITS_RADAR_ON, AutoResume, Engagement, HoldSilence,
                                           RaceFrames)
@@ -289,6 +289,7 @@ class RaceCar(MazdaCar):
     self.acc_active = True
     self.radar_engaged = True
     self.radar_stopping = False  # the radar's own stop bits
+    self.radar_set_allowed = True  # in standby. A restarted radar withholds it for 12 s and more
     self.radar_counter = 0
     self.power_on_left = 0
     self.pcm_counter: int | None = None
@@ -319,7 +320,8 @@ class RaceCar(MazdaCar):
           self.radar_now = radar_frame(0, status=0x03, set_allowed=False)
         else:
           self.radar_counter = (self.radar_counter + 1) % 16
-          self.radar_now = radar_frame(self.radar_counter, self.radar_engaged, self.radar_accel, stopping=self.radar_stopping)
+          self.radar_now = radar_frame(self.radar_counter, self.radar_engaged, self.radar_accel, set_allowed=self.radar_set_allowed,
+                                       stopping=self.radar_stopping)
         msgs[i] = (addr, self.radar_now, bus)
     return msgs
 
@@ -794,6 +796,96 @@ class TestStopBitsRadarOn(unittest.TestCase):
     self.assertEqual([], car.sent(0x764, since=1))  # after the release every start sends on its first frame
     self.assertTrue(car.radar_talking)
     self.assertFalse(car.radar.owned)
+
+
+class TestOwnCruise(unittest.TestCase):
+  """OWN_CRUISE on the car: over a radar in standby, openpilot's CRZ_CTRL while its cruise is engaged and its standby
+  frame while the radar takes no SET"""
+  def standby(self, mode=OWN_CRUISE, set_allowed=False):
+    car = RaceCar(mode)
+    car.speed_kph = 60.
+    car.acc_active = car.radar_engaged = False
+    car.radar_set_allowed = set_allowed
+    return car
+
+  def test_crz_ctrl_behind_a_radar_in_standby(self):
+    car = RaceCar(OWN_CRUISE)
+    car.speed_kph = 60.
+    car.radar_engaged = False  # the PCM's cruise is engaged, the radar's isn't
+    car.step(400, accel=0.5)
+    ctrl = car.sent(0x21c, bus=0)
+    self.assertGreater(len(ctrl), 150)
+    self.assertEqual(len(car.sent(0x21b, bus=0)), len(ctrl))
+    self.assertTrue(all(dat[0] & 0x08 for _, _, dat, _ in ctrl))  # CRZ_ACTIVE
+    self.assertEqual([], car.sent(0x21c, bus=2))
+
+  def test_none_behind_an_engaged_radar_nor_in_launch_first(self):
+    car = RaceCar(OWN_CRUISE)
+    car.speed_kph = 60.
+    car.step(400, accel=0.5)
+    self.assertGreater(len(car.sent(0x21b, bus=0)), 150)
+    self.assertEqual([], car.sent(0x21c))
+    car = RaceCar(LAUNCH_FIRST)
+    car.speed_kph = 60.
+    car.radar_engaged = False
+    car.step(400, accel=0.5)
+    self.assertEqual([], car.sent(0x21c))
+
+  def test_own_standby_frame_while_the_radar_takes_no_set(self):
+    car = self.standby()
+    car.step(100)
+    own = car.sent(0x21b, bus=0)
+    self.assertGreater(len(own), 40)
+    for _, _, dat, _ in own:
+      self.assertFalse(dat[4] & 0x02)  # ACC_ACTIVE
+      self.assertTrue(dat[4] & 0x04)   # ACC_SET_ALLOWED
+      self.assertEqual(mazdacan.crz_info_inverted_sum(dat), dat[7])
+    self.assertEqual([], car.took_radars(since=own[0][0] + 1))
+    self.assertEqual([], car.sent(0x21b, bus=2))
+    self.assertEqual([], car.sent(0x21c))
+    self.assertEqual([], car.sent(0x764, dat=UDS_PROGRAMMING_SESSION))
+
+  def test_none_behind_a_radar_that_takes_one_with_the_brake_main_off_or_in_launch_first(self):
+    for kw, mode in ((dict(set_allowed=True), OWN_CRUISE), (dict(), LAUNCH_FIRST)):
+      car = self.standby(mode, **kw)
+      car.step(100)
+      self.assertEqual([], car.sent(0x21b))
+    for attr, value in (("brake", True), ("main_on", False)):
+      car = self.standby()
+      setattr(car, attr, value)
+      car.step(100)
+      self.assertEqual([], car.sent(0x21b))
+
+  def test_the_race_follows_the_set(self):
+    car = self.standby()
+    car.step(100)
+    car.acc_active = True  # the PCM took the SET on openpilot's frame
+    start = car.frame
+    car.step(200, accel=0.5)
+    own = car.sent(0x21b, bus=0, since=start + 10)
+    self.assertTrue(all(dat[4] & 0x02 for _, _, dat, _ in own))
+    self.assertAlmostEqual(4096 + 512, accel_raw(own[-1][2]), delta=1)
+    frames = [f for f, _, radar in car.pcm_took if not radar]
+    self.assertLessEqual(max(b - a for a, b in zip(frames, frames[1:], strict=False)), 4)
+    self.assertEqual([], car.took_radars(since=frames[0] + 1))
+    self.assertTrue(car.sent(0x21c, bus=0, since=start + 10))
+
+  def test_none_while_a_cruise_openpilot_left_goes_on(self):
+    car = RaceCar(OWN_CRUISE)
+    car.speed_kph = 60.
+    car.radar_engaged, car.radar_set_allowed = False, False
+    car.step(300, accel=0.5)
+    car.brake = True
+    car.step(10, accel=0.5)
+    car.brake = False
+    start = car.frame
+    car.step(200, accel=0.5)  # the PCM's cruise still on: the radar's standby frames are to end it
+    self.assertEqual([], car.sent(0x21b, since=start))
+    self.assertEqual([], car.sent(0x21c, since=start))
+    car.acc_active = False
+    car.step(100)
+    self.assertFalse(car.sent(0x21b, bus=0)[-1][2][4] & 0x02)
+    self.assertGreater(len(car.sent(0x21b, bus=0, since=start + 200)), 40)
 
 
 class TestWayOut(unittest.TestCase):

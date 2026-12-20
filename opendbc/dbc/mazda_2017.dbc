@@ -113,7 +113,21 @@ BO_ 582 CAM_LANEMAYBE: 8 XXX
  SG_ CTR : 7|2@0+ (1,0) [0|3] "" XXX
  SG_ NEW_SIGNAL_3 : 15|16@0+ (1,0) [0|65535] "" XXX
 
-BO_ 541 CAM_EMPTY: 8 XXX
+BO_ 541 CAM_TSR_OBJECT: 8 XXX
+ SG_ CLOSE_OBJECT_0 : 7|8@0+ (1,0) [0|255] "" XXX
+ SG_ CLOSE_OBJECT_FLAG_CANDIDATE : 15|1@0+ (1,0) [0|1] "" XXX
+ SG_ CLOSE_OBJECT_1 : 14|7@0+ (1,0) [0|127] "" XXX
+ SG_ CLOSE_OBJECT_2 : 23|8@0+ (1,0) [0|255] "" XXX
+ SG_ TSR_SPEED : 31|10@0+ (1,0) [0|1023] "" XXX
+ SG_ RESERVED_B4_BIT5 : 37|1@0+ (1,0) [0|1] "" XXX
+ SG_ TSR_B4_BIT4_CANDIDATE : 36|1@0+ (1,0) [0|1] "" XXX
+ SG_ RESERVED_B4_LOW : 35|4@0+ (1,0) [0|15] "" XXX
+ SG_ RESERVED_B5_HIGH : 47|2@0+ (1,0) [0|3] "" XXX
+ SG_ TSR_SIGN_PRESENT : 45|1@0+ (1,0) [0|1] "" XXX
+ SG_ RESERVED_B5_BIT4 : 44|1@0+ (1,0) [0|1] "" XXX
+ SG_ TSR_B5_LOW_CANDIDATE : 43|4@0+ (1,0) [0|15] "" XXX
+ SG_ CLOSE_OBJECT_6 : 55|8@0+ (1,0) [0|255] "" XXX
+ SG_ CLOSE_OBJECT_7 : 63|8@0+ (1,0) [0|255] "" XXX
 
 BO_ 605 CAM_PEDESTRIAN: 8 XXX
  SG_ CTR : 17|4@0+ (1,0) [0|255] "" XXX
@@ -848,6 +862,14 @@ CM_ SG_ 543 BRAKE_REQUEST "The PCM asks the DSC to brake for cruise";
 CM_ SG_ 543 ACCEL_REQUEST "The acceleration request the PCM forwards to the DSC";
 CM_ SG_ 542 BRAKE_ACTIVE "The DSC is braking for the cruise request";
 CM_ BO_ 1900 "Radar diagnostic responses (requests go to 0x764). Single frame replies only";
+CM_ SG_ 541 TSR_SPEED "Traffic-sign speed limit in the car's display unit (mph on the fleet's cars): bytes 3 and 4 bits 7-6 as one 10-bit number, equal to CAM_TRAFFIC_SIGNS SPEED_SIGN in 99.95% of 2.07 M frames (5 to 85 in steps of 5; 0 none). Stop and other signs are not in this message";
+CM_ SG_ 541 TSR_SIGN_PRESENT "1 while a speed sign is known (0x0A -> 0x2A in byte 5): 97% of frames with TSR_SPEED > 0";
+CM_ SG_ 541 TSR_B5_LOW_CANDIDATE "0xA / 0xC / 0xD; idle 0xA. Unknown: no link to overspeed found. Sign type or the TSR menu?";
+CM_ SG_ 541 TSR_B4_BIT4_CANDIDATE "Almost always 1 while TSR is active; unknown";
+CM_ SG_ 541 CLOSE_OBJECT_0 "Bytes 0-2 and 6-7 leave idle (7F 3F FF .. FF FF) only at ~0 km/h with a radar target 2-5 m ahead (fleet 17 k frames; route 60 seg 3 19.8-26.1 s: 52 12 4B .. D2 94 / D6 B5). A close-range object for SCBS or stop and go? Meaning of the values unknown";
+CM_ SG_ 541 CLOSE_OBJECT_FLAG_CANDIDATE "Byte 1 bit 7: 0x3F -> 0xBF on its own in some frames; unknown";
+CM_ BO_ 541 "Camera (bus 2), 50 Hz. Was CAM_EMPTY. Two unrelated parts: the traffic-sign (TSR) speed limit for the cluster in bytes 3-5, and a close-range object in bytes 0-2 and 6-7. Idle 7F 3F FF 00 00 0A FF FF. Fleet: 734 of 3,093 logs active, 1.9 M frames. Added 2026-12-17";
+CM_ SG_ 541 RESERVED_B4_BIT5 "Not understood. Named with the three other RESERVED_ ones so that every bit of the msg is in a signal, and openpilot's copy of the camera's frame is whole";
 VAL_ 552 GEAR 1 "P" 2 "R" 3 "N" 4 "D" ;
 VAL_ 121 HOLD_STATE 1 "INIT" 2 "IDLE" 3 "HOLDING" 5 "RELEASING" ;
 CM_ SG_ 540 FSC_MALFUNCTION "The cluster shows FSC malfunction. The radar sets it with CAM_LANEINFO LAS_FAULT and clears it 5.1-5.3 s later while the fault lasts (route 8f, CCS power-ons); a shutting-down radar does not (routes 80, 81)";
